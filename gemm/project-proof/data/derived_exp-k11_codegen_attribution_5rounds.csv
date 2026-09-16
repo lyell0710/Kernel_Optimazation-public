@@ -1,0 +1,6 @@
+# provenance: env=4090-container date=2026-09-15T17:23Z gpu=RTX4090 exp=EXP-K11 attr=cp.async-unroll codegen rounds=5 cmd="BENCH_ITERS=50 gemm_v6_bench"
+arm,registers,static_ldgsts,latency_ms_mean,latency_ms_std,tflops_mean,tflops_std,pct_of_cublas
+v5_mmaPTX,92,4,1.02764,0.00033,133.7,0.04,87.2
+v6_nounroll,94,4,1.04146,0.00963,132.0,1.21,86.0
+v6_2x4_s2,123,24,0.97842,0.00120,140.5,0.16,91.6
+cublas,-,-,0.89610,0.00868,153.4,1.47,100.0

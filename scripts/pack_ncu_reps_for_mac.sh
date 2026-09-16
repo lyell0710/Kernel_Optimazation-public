@@ -3,7 +3,7 @@
 # 用法（在 Kernel_Optimazation 根目录）：
 #   bash scripts/pack_ncu_reps_for_mac.sh
 # 输出目录：./artifacts/ncu_for_mac/
-# Mac 拉取示例（替换为你的 Tailscale / 局域网 IP）：
+# Mac 拉取示例（替换为你的主机地址）：
 #   mkdir -p ~/Desktop/CUDA/NCU-report && scp "$RHOST":~/path/to/Kernel_Optimazation/artifacts/ncu_for_mac/*.tar.gz ~/Desktop/CUDA/NCU-report/
 set -euo pipefail
 

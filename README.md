@@ -17,7 +17,7 @@
 
 | 算子 | 结果 | 证据 |
 |---|---|---|
-| Tensor Core GEMM | **133.1±0.97 TFLOPS**，为真 cuBLAS 的 85.6%（4096³,fp16 输入 / fp32 累加；wmma + cp.async 双缓冲 + 128x128 tile；工具链 CUDA 13.2，12.8 下为 77.9%） | EXP-K02,`gemm/project-proof/data/derived_gemm4096_stability.csv` |
+| Tensor Core GEMM | **140.5±0.2 TFLOPS = 真 cuBLAS 的 91.6%**（v6 分层模板,4096³ fp16 输入 / fp32 累加,5 轮）；相对上一级 v5 的 +4.9% 经 SASS 归因＝cp.async 拷贝循环展开的编译期副作用，分层模板本身残差 −1.3%（噪声内）。前一级 v4 为 133.1±0.97 = 85.6%（CUDA 13.2；12.8 下为 77.9%） | EXP-K11,`gemm/project-proof/data/derived_exp-k11_codegen_attribution_5rounds.csv` |
 | FA2 forward | **34.8±0.12 TFLOPS**（S=4096，D=128，causal+GQA，全 shape 通过 2e-2 正确性 gate）；为同协议 Triton 版的 28%（跨 harness，推断级），即 wmma 架构税的定量测量 | EXP-K03，`flash-attn/project-proof/data/derived_fa2_proto_stability.csv` |
 | reduce | HBM-bound 区间（1.07 GB）v7 达 HBM 理论峰值 **94.5%**(953.1 GB/s)，与官方 CUB 在测量分辨率内**贴平**（v7 反快 0.1%，与轮间 std 同量级）；L2 常驻区间（67 MB）CUB 快 **12.1%**；端到端 347.6 ms 至 0.291 ms，约 1193x（4070 Laptop 口径） | EXP-K04，`records/data/exp_k04_reduce_hbmbound_calfix_3rounds.csv`、`records/data/exp_k04_cuda_reduce_calfix_3rounds.csv` |
 | softmax | 对齐 1024x1024 比 cuDNN 快 **6.7%**（0.007768 vs 0.008291 ms，3 轮）；非对齐 1024x1500 反被 cuDNN 快 9.9%—— 手写的形状敏感性代价。**两个数字都在工作集常驻 L2 的条件下取得**（1024x1024 fp32 = 8.4 MB，远小于 4090 的 72 MB L2；等效带宽 1080 GB/s 已超 DRAM 峰值）。**放大到 HBM-bound 规模后领先完全消失**——8192x4096（268 MB）实测两者持平（3 轮，294.2 对 294.3 us，双双贴在 912 GB/s = 峰值 90.5%）。手写的指令效率优势只有在数据供给不成瓶颈时才兑现成时间 | EXP-K04，`records/data/exp_k04_softmax_3rounds.csv` |
@@ -154,6 +154,7 @@ bash scripts/run_ncu_all.sh
 
 ## 实验记录摘要
 
+
 每个实验的结论摘要如下（完整实验记录与推导讲义未随本仓公开；下表中的 `records/data/*.csv` 为原始数据）：
 
 | 记录 | 结论 |
@@ -168,6 +169,8 @@ bash scripts/run_ncu_all.sh
 | EXP-K08 BF16x8 向量化未兑现的定位与修复：从 alignas 到 union | 三个逐元素算子声称的 16 B 向量化在 SASS 层从未兑现——`alignas(16)` 只保证地址对齐、不强制向量化访存。修复 fused-norm 后 L2 常驻区间v3 +21.3%、v4 +41.8%（同环境 A/B，未改动的 v1/v2 对照组 +0.1%）；v4 由慢于 v3 反转为快于 v3。 |
 | EXP-K09 向量化修复后的扇区账复采：守卫验证与「浪费比」判据 | 向量化兑现后复采扇区账:L1TEX 请求精确降为原来的 1/4(16→4、12→3 ×S,正好等于 16 B/4 B),而 DRAM 读纹丝不动停在 2.000×S 的算法下界——可知修复前那版「向量化」在兑现之前是负优化,只是被 L1 全部吸收才在 DRAM 侧看不出来;并由 L1TEX/DRAM 浪费比给出「向量化有没有收益」的单向必要条件。 |
 | EXP-K10 gemm/fa2 v5 = mma PTX + ldmatrix + smem padding | 用 `mma.sync.m16n8k16` PTX + `ldmatrix` 重写 gemm 与 FA2 的 v4 微内核并消除 smem bank conflict:两者正确性全 PASS,性能均与 v4 持平(gemm 135.1±2.08 对 132.8±0.49 TFLOPS,差值仅 1.1 倍合并 std;FA2 35.0 对 34.8 TFLOPS)。「smem swizzle 能消除该瓶颈」这条推断由此在两个算子上同时被证伪——冲突波前占比高不等于它是性能瓶颈。 |
+| EXP-K11 v6 分层模板 GEMM：四层 policy + epilogue 融合 + split-K | 4096³ 达真 cuBLAS **91.6%**（5 轮，v5 为 87.2%）；+4.9% 经 SASS 归因＝**cp.async 拷贝循环展开的 codegen 副作用**（模板本身残差 −1.3%，噪声内）；bias+SiLU 融合省 **48.8%**；tall-K split-K **1.76×**（拐点 split=4） |
+| EXP-K12 CUDA 手写 FA2 backward（简化版）：重算而非存储 | 三梯度 **5/5** 过 gate（含 GQA 4:1/2:1、S 非整除，max_abs ≤9.9e-3）；**闭环了 forward-only 边界**；CUDA-core v0 级，每 FLOP 效率为 forward v0 的 **51%**（归因：每对 (i,j) 2 次蝶形归约 vs forward 的 1 次） |
 
 ## 测量方法
 
@@ -182,4 +185,4 @@ bash scripts/run_ncu_all.sh
 
 - [vllmExperience](https://github.com/lyell0710/vllmExperience)— vLLM 推理服务实验证据仓（2x4090）
 - [llm-engine](https://github.com/lyell0710/llm-engine)— 手写 Llama2 推理引擎
-- triton-kernels（未公开）— Triton 版 GEMM / FA2，本仓「跨 harness 对照」数字的口径出处
+- [triton-kernels](https://github.com/lyell0710/triton-kernels)— Triton 版 GEMM / FA2，本仓「跨 harness 对照」数字的口径出处

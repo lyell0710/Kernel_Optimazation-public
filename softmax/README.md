@@ -66,6 +66,14 @@ bash project-proof/scripts/profile_ncu.sh
 
 会在 `project-proof/profiling/ncu/` 下生成各版本独立报告：`softmax_<tag>_profile.ncu-rep`。模板 kernel（v0–v4）使用 `regex:` 匹配。采集时 **`SOFTMAX_PROFILE_ONLY`** 由 `profile_ncu.sh` 自动传入。
 
+在 **Mac 终端**拉取到本机示例（先建好目录，并把占位符换成本机路径与主机）：
+
+```bash
+mkdir -p "$HOME/Desktop/CUDA/NCU-report/Softmax_NCU"
+scp user@host:'~/path/to/Kernel_Optimazation/softmax/project-proof/profiling/ncu/softmax_*_profile.ncu-rep' \
+  "$HOME/Desktop/CUDA/NCU-report/Softmax_NCU/"
+```
+
 - 默认 `BENCH_ITERS=1`（采集较快）；需要可调：`BENCH_ITERS=10 bash project-proof/scripts/profile_ncu.sh`
 - **`plot_ncu_summary.py` 用的扩展 CSV**：`RUN_NCU_CSV=1 bash project-proof/scripts/profile_ncu.sh`，再执行 `python project-proof/scripts/plot_ncu_summary.py`；根目录 `bash scripts/run_ncu_all.sh` 默认会开启 `RUN_NCU_CSV=1`
 

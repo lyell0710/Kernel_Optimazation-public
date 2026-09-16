@@ -1,0 +1,10 @@
+# provenance: env=4090-container sha=a382829 cmd="BENCH_ITERS=30 gemm_bench" date=2026-09-15T16:57:35Z gpu="NVIDIA GeForce RTX 4090" driver=610.57.04 cuda=13.3
+version,m,n,k,latency_ms,tflops,speedup_vs_v0,max_rel_err,correctness_pass
+v0,4096,4096,4096,27.0087,5.1,1.00,7.58e-04,true
+v1,4096,4096,4096,21.1702,6.5,1.28,7.58e-04,true
+v2_wmma,4096,4096,4096,1.5525,88.5,17.40,7.58e-04,true
+v3_dbuf,4096,4096,4096,1.4480,94.9,18.65,7.58e-04,true
+v4_bigtile,4096,4096,4096,1.0311,133.3,26.19,7.58e-04,true
+v5_mmaPTX,4096,4096,4096,1.0274,133.8,26.29,7.58e-04,true
+v6_tmpl,4096,4096,4096,0.9752,140.9,27.70,7.58e-04,true
+cublas,4096,4096,4096,0.8686,158.2,31.09,0.00e+00,true

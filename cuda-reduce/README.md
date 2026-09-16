@@ -39,7 +39,7 @@
 - `include/`： 公共声明
 - `project-proof/data/`： 基准与环境 CSV
 - `project-proof/scripts/`： 画图脚本
-- `project-proof/docs/`： 图表与实验总结
+- `project-proof/docs/figures/`： 图表
 
 ## 构建与运行
 ```bash
@@ -69,4 +69,3 @@ python project-proof/scripts/plot_correctness.py
 
 ## 相关文档
 - 基准数据：`project-proof/data/benchmark_results.csv`
-- 实验总结：`project-proof/docs/experiment-summary.md`

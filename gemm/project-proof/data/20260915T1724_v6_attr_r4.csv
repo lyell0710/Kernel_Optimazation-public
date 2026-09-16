@@ -1,0 +1,19 @@
+# provenance: env=4090-container sha=d934e57 cmd="BENCH_ITERS=50 gemm_v6_bench" date=2026-09-15T17:24:00Z gpu="NVIDIA GeForce RTX 4090"
+group,case,m,n,k,latency_ms,tflops,extra,speedup,absmax_rel_err,pass
+A_policy,v5_mmaPTX,4096,4096,4096,1.0276,133.7,,0.000,6.716e-04,true
+A_policy,v6_2x4_s2,4096,4096,4096,0.9793,140.4,,1.000,6.716e-04,true
+A_policy,v6_1x8_s2,4096,4096,4096,0.9898,138.9,,0.989,6.716e-04,true
+A_policy,v6_2x4_s3,4096,4096,4096,1.0928,125.8,,0.896,6.716e-04,true
+A_policy,v6_rtwait,4096,4096,4096,0.9839,139.7,,0.995,6.716e-04,true
+A_policy,v6_static,4096,4096,4096,0.9896,138.9,,0.990,6.716e-04,true
+A_policy,v6_condcmt,4096,4096,4096,0.9878,139.1,,0.991,6.716e-04,true
+A_policy,v6_nounroll,4096,4096,4096,1.0451,131.5,,0.937,6.716e-04,true
+A_policy,cublas,4096,4096,4096,0.8909,154.3,,1.099,0.000e+00,true
+B_epilogue,fused_vs_ref,2048,2048,2048,,,,,6.150e-04,true
+B_epilogue,timing_fused,2048,2048,2048,0.1402,,,
+B_epilogue,timing_two_pass_est,2048,2048,2048,0.2740,,,,
+B_epilogue,fused_tflops,2048,2048,2048,,122.5,,,
+C_splitk,split1,1024,1024,8192,0.2497,68.8,split=1,,,
+C_splitk,split2,1024,1024,8192,0.1420,121.0,split=2,1.759,5.907e-04,true
+C_splitk,split4,1024,1024,8192,0.1427,120.4,split=4,1.750,5.907e-04,true
+C_splitk,split8,1024,1024,8192,0.1593,107.8,split=8,1.567,5.907e-04,true

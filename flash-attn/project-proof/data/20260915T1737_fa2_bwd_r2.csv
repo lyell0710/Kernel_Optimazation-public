@@ -1,0 +1,5 @@
+# provenance: env=4090-container sha=1ba143d cmd="BENCH_ITERS=20 fa2_bwd_bench" date=2026-09-15T17:37:53Z gpu="NVIDIA GeForce RTX 4090" driver=610.57.04 cuda=13.3
+kernel,B,Hq,Hkv,S,causal,latency_ms,tflops,max_abs_dq,max_abs_dk,max_abs_dv,correctness_pass
+fa2_bwd_bench,1,32,8,512,1,2.6209,2.05,,,,
+fa2_bwd_bench,1,32,8,1024,1,8.3555,2.57,,,,
+fa2_bwd_bench,1,32,8,2048,1,30.6734,2.80,,,,

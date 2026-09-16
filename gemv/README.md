@@ -34,7 +34,7 @@ python project-proof/scripts/plot_ncu_summary.py
 
 生成 `project-proof/profiling/ncu/gemv_<tag>_profile.ncu-rep`（baseline、v0–v4）。Section 列表见 `Kernel_Optimazation/scripts/ncu_metrics.inc.sh`。采集时通过环境变量 **`GEMV_PROFILE_ONLY`** 仅跑单版本（由脚本自动设置）。
 
-打包拷到 Mac：在仓库根目录 `bash scripts/pack_ncu_reps_for_mac.sh`，再按脚本提示 `scp` 各 ``.ncu-rep` 原件同目录*.tar.gz`。
+打包拷到 Mac：在仓库根目录 `bash scripts/pack_ncu_reps_for_mac.sh`（目标路径由脚本参数给出）。
 
 输出目录：`project-proof/profiling/ncu/` 图表目录：`project-proof/docs/figures/02-profiling/`
 

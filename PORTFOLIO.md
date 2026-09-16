@@ -92,11 +92,10 @@ kernel 的整体性能由最慢链路决定；前段再快，被一个 `__syncth
 
 L2 常驻区间三个版本的等效带宽都是理论峰值的 1.8 至 3.4 倍，这本身就证明数据没有落到 DRAM；该区间只报时延不报带宽占比，报了即错。带宽类结论必须先过「等效带宽对理论峰值」这一步合理性检查，否则会把 L2 带宽当成 HBM 带宽汇报——本文早期跨机比较里出现的版本排序变化，更可能的解释就是两台机器不在同一区间。
 
-旧一代数据的处理：本节旧稿以 4070 Laptop 数字立论（baseline 348 ms、「v6/v7 grid-stride 慢 6x 教学反例」及其 NCU 归因与 CUB/Thrust 行业延伸）。复查发现 Laptop 端 v7 在两份数据文件中自相矛盾（1.665 ms vs 0.273 ms），「v6/v7 回退、4090 反转」的叙事不可确证、不作主张（EXP-K01 §5）；旧稿全文未随本仓公开，其中数字不对外引用。唯一例外：端到端口径「347.6 ms 至 0.291 ms，约 1193x」为 4070 Laptop 测量，引用时必须带 Laptop 定语。Laptop 时代的 NCU 机理参照（Sec/Ld=4 证明 coalescing 未坏等）保留在归档稿与 `.ncu-rep` 原件中。
+旧一代数据的处理：本节旧稿以 4070 Laptop 数字立论（baseline 348 ms、「v6/v7 grid-stride 慢 6x 教学反例」及其 NCU 归因与 CUB/Thrust 行业延伸）。复查发现 Laptop 端 v7 在两份数据文件中自相矛盾（1.665 ms vs 0.273 ms），「v6/v7 回退、4090 反转」的叙事不可确证、不作主张（EXP-K01 §5）；旧稿全文未随本仓公开，其中数字不对外引用。唯一例外：端到端口径「347.6 ms 至 0.291 ms，约 1193x」为 4070 Laptop 测量，引用时必须带 Laptop 定语。Laptop 时代的 NCU 机理参照（Sec/Ld=4 证明 coalescing 未坏等）保留在归档稿与 profiler 原件中。
 
 现行结论：4090 上 v7(grid-stride two-pass)在 HBM-bound 区间达 HBM 理论带宽的 94.5%，与官方 CUB 在测量分辨率内贴平；L2 常驻区间 CUB 快 12.1%（均 3 轮同口径计时，`records/data/exp_k04_reduce_hbmbound_calfix_3rounds.csv` 与 `records/data/exp_k04_cuda_reduce_calfix_3rounds.csv`）。所有标注库名的对照均经调用点验真。
 
-深挖材料：`cuda-reduce/project-proof/docs/interview-analysis-v7.md`。
 
 ### softmax:与 cuDNN 的形状敏感性,加控制变量法归因
 
@@ -136,7 +135,7 @@ L2 常驻区间三个版本的等效带宽都是理论峰值的 1.8 至 3.4 倍�
 
 关键贡献：v4.2 / v4.3 / v4.4 三个反例完成精细归因——没有反例就没有归因；这一方法论不依赖外部对照物，依然成立。
 
-NCU 细节为 Laptop 时代采集（行名已更正，原 softmax NCU SUMMARY 已于 2026-09-07 归档，未随本仓公开）；现行 4090 批次的诊断数据见 `softmax/project-proof/profiling/ncu/`。
+NCU 细节为 Laptop 时代采集（行名已更正；原 softmax NCU SUMMARY 已归档，未随本仓公开）。现行批次的原始数据见 `softmax/project-proof/profiling/ncu/` 下的 CSV。
 
 ### gemv:极简结构反超,与一次真实工程踩坑
 
@@ -404,4 +403,3 @@ GEMM 与 FA2 用同一套 wmma 工具箱得到相反结局——GEMM 够到 cuBL
 （本表为 Laptop 时代 NCU 采集；4090 容器内 NCU 不可用（EXP-K01 §7），结论按算子结构解读，不依赖具体卡。）
 
 此表说明 DRAM% 不是越高越好的孤立指标，要与算子结构对照解读：76% 对应 softmax 的算法上限，96% 对应 reduce 的算法上限，二者不能横向比较。
-
