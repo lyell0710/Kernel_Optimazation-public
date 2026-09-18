@@ -1,14 +1,18 @@
 # cuda-gemv
 
-GEMV 手写 CUDA kernel 优化项目，采用和 `cuda-reduce` / `softmax` 一致的版本化实验方式。
+我要解决的问题是：GEMV 每个输出只做一次点积，却要把整块权重读一遍，是典型的访存瓶颈算子——手写能比通用库快多少，又是在哪个 cache 区间快的。
+
+我怎么证明：五个版本逐级改并行粒度与访存结构，每一版都与 `cublasSgemv` 在同一份输入、同一段 CUDA-event 计时下对照，并给出相对 baseline 的倍数。
+
+边界在哪：这些改动动的全是访存结构，收益和 cache 区间绑死；工作集一变，结论就要重测，任何加速比都要连着工作集一起读。
 
 ## 版本
-- `baseline`： 单线程行内累加
-- `v0`： block 并行归约
-- `v1`： 每线程双元素展开 + restrict
-- `v2`： float4 向量化访存
-- `v3`： 一行一 warp（shuffle 归约）
-- `v4`： 多行共享 x-tile，降低重复读向量
+- `baseline`： 单线程行内累加，作为倍数的分母
+- `v0`： 把一行拆给一个 block，做块内并行归约
+- `v1`： 每线程双元素展开，并加 `restrict` 帮编译器做别名分析
+- `v2`： 访存换成 `float4` 宽事务
+- `v3`： 一行交给一个 warp，用 shuffle 归约省掉 shared memory
+- `v4`： 多行共享同一份 x-tile，降低重复读向量
 
 ## 构建运行
 ```bash

@@ -2,9 +2,11 @@
 
 *把 pre-norm Transformer 每层出现两次的「残差加 + RMSNorm」压成一个 kernel*
 
-`residual += x; out = rmsnorm(residual) * w`。两个输出都要：`residual` 是下一层的残差流，`out` 是本层分支的归一化输入。这是 LLM 前向里调用次数第二多的访存型算子。
+要解决的问题是：`residual += x; out = rmsnorm(residual) * w`——两个输出都要，`residual` 是下一层的残差流，`out` 是本层分支的归一化输入，这是 LLM 前向里调用次数第二多的访存型算子。它完全是 memory-bound：每元素只有几次乘加，却要搬 8 字节，所以优化的唯一杠杆是减少每元素的全局访存字节数，五级版本梯就是这条字节账的下降史。
 
-本算子完全是 memory-bound：每元素只有几次乘加，却要搬 8 字节。优化的唯一杠杆是减少每元素的全局访存字节数，五级版本梯就是这条字节账的下降史。
+我怎么证明：五个手写版本经 `torch.utils.cpp_extension` 绑进 torch，与 PyTorch eager / torch.compile / Triton 共用同一段 CUDA-event 计时；HBM 与 L2 两个区间各测 3 轮 mean±std，并用 NCU 的命中率与 DRAM 读扇区把机制钉到具体层级。
+
+边界在哪：这些结论都按「每元素 8 字节」的算法下界判读，只在 HBM 区间能这么记；一旦工作集常驻 L2，带宽有余，同一个改动的收益会换一套账。
 
 ## 性能结果
 

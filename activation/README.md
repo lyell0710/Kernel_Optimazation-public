@@ -2,11 +2,15 @@
 
 *把 `silu(gate) * up` 的中间张量往返消掉*
 
-`out = silu(gate) * up`，其中 `silu(x) = x·sigmoid(x)`。它在每层 MLP 出现一次，是 LLM 前向中张量最大的逐元素算子——intermediate_size 通常是 hidden 的 2.5-4 倍（Qwen3-8B：4096 → 12288），单次调用要搬的字节数比 RMSNorm 还多。
+我要解决的问题是：`out = silu(gate) * up`（`silu(x) = x·sigmoid(x)`）在每层 MLP 出现一次，是 LLM 前向中张量最大的逐元素算子——intermediate_size 通常是 hidden 的 2.5-4 倍（Qwen3-8B：4096 → 12288），单次调用要搬的字节数比 RMSNorm 还多。不融合，就要多搬一整份中间张量。
+
+我怎么证明：手写 CUDA、torch.compile、Triton 三类实现绑进同一段 CUDA-event 计时（同 harness），在 HBM、L2、decode 三个区间各测 3 轮 mean±std；先用字节账给出预测，再拿实测对账。
+
+边界在哪：这是纯访存题，结论随工作区间翻转——HBM 区间三者贴着带宽墙打平，手写的价值只剩 L2 常驻区间与 decode 的 launch 敏感区间；打包布局的收益也不在这个算子本身，而在它下游的 GEMM。
 
 ## 性能结果
 
-RTX 4090，bf16，I=12288,3 轮 mean±std。有效带宽按算法下界（读 gate + 读 up + 写 out = 6 B/输出元素）计，超 100% 即数据落在 L2。本页数字统一取自 [project-proof/data/derived_activation_vec-after_stability.csv](project-proof/data/derived_activation_vec-after_stability.csv)（EXP-K05《LLM 融合逐元素算子三件套》、EXP-K08《BF16x8 向量化未兑现的定位与修复》）。
+RTX 4090，bf16，I=12288，3 轮 mean±std。有效带宽按算法下界（读 gate + 读 up + 写 out = 6 B/输出元素）计，超 100% 即数据落在 L2。本页数字统一取自 [project-proof/data/derived_activation_vec-after_stability.csv](project-proof/data/derived_activation_vec-after_stability.csv)（EXP-K05《LLM 融合逐元素算子三件套》、EXP-K08《BF16x8 向量化未兑现的定位与修复》）。
 
 | 版本 | 改动 | HBM(T=8192,600 MB) | L2(T=256,19 MB) | decode(T=1) |
 |---|---|---|---|---|
@@ -18,7 +22,7 @@ RTX 4090，bf16，I=12288,3 轮 mean±std。有效带宽按算法下界（读 ga
 | torch.compile | — | 925.9±0.4 GB/s (91.9%) | 344.4 GB/s | 57.37 us |
 | Triton | — | 927.8±0.4 GB/s (92.0%) | 1052.0 GB/s | 17.98 us |
 
-HBM 区间手写 v3 相对 PyTorch eager **1.67x**，相对 torch.compile 与 Triton 均打平； L2 区间相对 torch.compile **7.41x**。
+HBM 区间手写 v3 相对 PyTorch eager **1.67x**，相对 torch.compile 与 Triton 均打平；L2 区间相对 torch.compile **7.41x**。
 
 ## 关键发现
 

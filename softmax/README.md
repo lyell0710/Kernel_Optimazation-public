@@ -1,19 +1,23 @@
 # cuda-softmax
 
-按 `cuda-reduce` 的版本演进风格搭建的 softmax 练习工程。
+我要解决的问题是：softmax 每一行都要做 max 与 sum 两遍归约，行内并行度有限——把归约结构压紧、访存加宽，能比通用实现快多少。
+
+我怎么证明：从 `baseline` 到 `v4` 每版只改一个核心点，在同一个测试矩阵上量时延，并与逐元素参考实现比对最大误差。
+
+边界在哪：改的都是行内归约与访存的紧致度，不换算法；结论只对当前测试矩阵成立，换形状要重测。
 
 ## 目标
-- 先有一个稳定可对照的 `baseline`
-- 再按 `v0 -> v4` 小步迭代优化
-- 每版只改一个核心点，便于定位收益和问题
+- 先立一个稳定可对照的 `baseline`
+- 再按 `v0 -> v4` 小步迭代，一次只走一步
+- 每版只改一个核心点，收益归因才落得下去
 
 ## 版本说明
-- `v0`： 第一版并行化骨架（block 内两次归约：max + sum）
-- `v1`： 小优化（分支/地址计算等低风险改动）
-- `v2`： 规整 shared-memory 归约访问模式（降低冲突风险）
-- `v3`： 每线程多元素 + 向量化 load/store
-- `v4`： 归约尾部 warp 化，减少不必要同步 → **最优版本**
-- `cublas`： 参考实现，展示 cuBLAS 模式的高效 softmax（warp-level 原语）
+- `v0`： 第一版并行化骨架，block 内做 max 与 sum 两遍归约
+- `v1`： 低风险小改，修分支与地址计算
+- `v2`： 规整 shared memory 归约的访问模式，降低冲突风险
+- `v3`： 每线程多元素，加向量化 load/store
+- `v4`： 归约尾部改成 warp 级，减少不必要的同步 → **最优版本**
+- `cublas`（表中历史标签，实为自写参考）： 按 warp-level 原语写的对照实现，源码在 `src/softmax_cublas.cu`。**它不是 cuBLAS 调用**——cuBLAS 没有 softmax API；按 EXP-K04 §4.2 的处置，它现名 `handwritten_ref`
 
 ## 构建运行
 ```bash
@@ -38,12 +42,16 @@ cmake --build build -j
 | v1 | 0.0526 | 1.00× | 小优化 |
 | v2 | 0.0519 | 1.02× | shared-mem 规整 |
 | v3 | 0.0463 | 1.14× | 向量化 + 多元素 |
-| **v4** | **0.0322** | **1.64×** | 🏆 **最快** |
-| **cublas** | **0.0437** | **1.21×** | cuBLAS 参考 |
+| **v4** | **0.0322** | **1.64×** | **最快** |
+| **cublas** | **0.0437** | **1.21×** | 自写 warp 原语参考（**非 cuBLAS 调用**） |
 
-✅ 所有版本正确性：max_diff ≤ 6.98e-09（相对误差 < 1e-4）
+所有版本正确性通过：max_diff ≤ 6.98e-09（相对误差 < 1e-4）
 
-**关键成果**：v4 比 cuBLAS 快 **35%**（0.0322 vs 0.0437 ms）
+**关于上面这张表**：`cublas` 一行的标签是历史遗留，它对应的是本仓自写的 warp 原语参考（`src/softmax_cublas.cu`），**不是 cuBLAS 调用**——cuBLAS 没有 softmax API。按 EXP-K04 §4.2 的处置，它现名 `handwritten_ref`，表内保留旧标签只为对照原始数据文件。
+
+**关键成果（现行口径，EXP-K04 §4.2，3 轮 mean±std）**：v4 比 cuDNN 快 **6.7%**（对齐形状 1024×1024：0.007768±0.000103 vs 0.008291±0.000023 ms）；非对齐的 1024×1500 反而被 cuDNN 快 **9.9%**（0.009832±0.000045 vs 0.008947±0.000095 ms）——这是形状敏感性的代价。这两个数字都只在工作集常驻 L2 时成立（1024×1024 fp32 = 8.4 MB，远小于 4090 的 72 MB L2）；放大到 HBM-bound 规模（8192×4096，268 MB）后领先完全消失，两者持平。
+
+**已作废**：「v4 比 cuBLAS 快 35%」不要再引用。对照物是自写 kernel 而非库调用，比较的前提不成立，整条撤销。与官方库的对比一律以 cuDNN 为准，且必须把非对齐慢 9.9% 一起报。
 
 ## 生成图表
 ```bash
@@ -81,14 +89,11 @@ scp user@host:'~/path/to/Kernel_Optimazation/softmax/project-proof/profiling/ncu
 
 > 若提示 `ncu: command not found`，先安装 Nsight Compute（例如：`sudo apt install nsight-compute`）。
 
-## cuBLAS 实现细节
-cuBLAS 版本采用 **warp-level 原语**进行高效约化：
-- **找行最大值**：每 warp 内用 `__shfl_xor_sync` 进行二叉归约
-- **求和指数**：同样基于 warp-level shuffle 实现快速约化
-- **256 线程/block**：充分利用现代 GPU 的 warp 级并行
+## 那个自写参考实现（旧标签 `cublas`）
+这套对照走 **warp-level 原语**做行内约化，源码在 `src/softmax_cublas.cu`：
+- **找行最大值**：每个 warp 内用 `__shfl_xor_sync` 做二叉归约
+- **求和指数**：同样用 warp-level shuffle 做快速约化
+- **256 线程/block**：用足现代 GPU 的 warp 级并行
 
-对标意义：
-- NVIDIA 官方库的工程化水准（虽然未使用 cuBLAS 库函数，但遵循其设计思想）
-- 体现优化 kernel 在简单算子上可以超越通用库的可能性
-- 为面试和论文提供量化的性能对标
+它的定位要说清楚：这是一个**自写参照**，用来检验手写 kernel 在简单算子上还有多少空间。**它不能当作与 NVIDIA 官方库的对比**——那需要同算子的官方实现，softmax 这里是 cuDNN（见上方「关键成果」，完整口径见 EXP-K04 §4.2）。
 

@@ -1,6 +1,10 @@
 # CUDA Tensor Core GEMM 版本梯(fp16 in / fp32 acc,4096³)
 
-对标真 cuBLAS（`cublasGemmEx`，调用点验真）的手写版本梯，完整记录见 EXP-K02（v0→v4）与 EXP-K11（v5/v6 与 codegen 归因）。
+我要解决的问题是：在 fp16 输入、fp32 累加下，手写 Tensor Core GEMM 从 naive 一路改到能追多近真 cuBLAS（`cublasGemmEx`，调用点验真）。
+
+我怎么证明：六级版本每级只动一处，都在 4096³ 同一形状上测多轮均值，并用 SASS 把每一级的增量归因到具体改动。完整记录见 EXP-K02（v0→v4）与 EXP-K11（v5/v6 与 codegen 归因）。
+
+边界在哪：现行口径是相对真 cuBLAS 的百分比，不是「超过/追平」；而且这个数字对工具链敏感，引用一律要带工具链与归因限定——本文末尾的措辞表把这些说法逐条钉死。
 
 ## 版本梯与关键数字(4090;v0–v5 为 3 轮,v6 为 5 轮;数据权威 = project-proof/data/)
 
@@ -14,9 +18,9 @@
 | v5 | mma PTX + `ldmatrix` + smem padding | 135.1±2.1 | 88.1%（与 v4 持平:差值仅 1.1× 合并 std） |
 | v6 | 四层 policy 分层模板 + epilogue 融合 + split-K | **140.5±0.2** | **91.6%** |
 
-一句话读法：fp16 GEMM 的性能台阶是指令世代（v1→v2 ×13.8），不是访存微调（v0→v1 仅 +25%）；v4 理论 occupancy 33% 全梯最低却最快（ILP > 线程数）。
+一句话读法：fp16 GEMM 的性能台阶来自指令世代（v1→v2 一步就是 ×13.8），不是访存微调（v0→v1 只有 +25%）；v4 的理论 occupancy 33% 全梯最低却跑得最快——它不靠线程数遮蔽延迟，靠 fragment 级 ILP 喂满 Tensor Core。
 
-v5 用 `ldmatrix` + padding 消掉 smem bank conflict 后**性能持平**——冲突波前占比高不等于它是瓶颈，这是本梯的一条负结果。v6 相对 v5 的 +4.9% 经 SASS 归因到 **cp.async 拷贝循环被展开这一编译期副作用（+6.4%）**，分层模板本身的残差为 −1.3%（噪声内）；v6 另交付两项正交能力：epilogue 融合（bias+SiLU 进写回段，2048³ 省 **48.8%**）与 tall-K split-K（1024²×8192 从 68.3 → **120.4 TFLOPS，1.76×**）。
+负结果先说：v5 用 `ldmatrix` 加 padding 消掉 smem bank conflict 后**性能持平**——冲突波前占比高，不等于它就是瓶颈。v6 相对 v5 的 +4.9% 经 SASS 归因到 **cp.async 拷贝循环被展开这一编译期副作用（+6.4%）**，分层模板本身的残差只有 −1.3%（在噪声内）。v6 另交付两项正交能力：epilogue 融合（bias+SiLU 进写回段，2048³ 省 **48.8%**）与 tall-K split-K（1024²×8192 从 68.3 → **120.4 TFLOPS，1.76×**）。
 
 ## 复现
 
