@@ -5,6 +5,11 @@
 要点是消除四处不对称——**同一进程、同一份数据、同一套 warmup/计时协议、同一次会话**。
 此前 CUDA 侧走 C++ bench、Triton 侧走 Python bench,四项全不同,故只能算推断级。
 
+**sdpa 臂的取证（2026-09-18 补）**：只写「vs sdpa」是不够的——SDPA 会在
+flash / mem_efficient / cudnn / math 之间按形状派发，**不同 backend 是不同的对照物**。
+本脚本每次运行都把派发目标钉下来（候选可用性 + profiler 实测 kernel 名）并随数字一起打印，
+免得数字丢掉坐标系。判定依据见 classify_backend()。
+
 用法:
   TRITON_KERNELS_SRC=$HOME/triton-kernels/src python3 cmp_triton.py
 """
@@ -44,6 +49,86 @@ def timeit(fn):
         e.record(); torch.cuda.synchronize()
         out.append(s.elapsed_time(e) / ITERS)
     return st.mean(out), (st.stdev(out) if len(out) > 1 else 0.0)
+
+
+def classify_backend(kernel_names):
+    """按 profiler 抓到的 kernel 名判定 SDPA 实际走的 backend。
+
+    只认 kernel 名这一项证据:「can_use_* 为 True」只说明候选可用,不等于被选中;
+    backend 之间数值本就近似,靠输出比对也分不出来。
+    """
+    j = " ".join(kernel_names).lower()
+    if "flash_fwd" in j or "pytorch_flash" in j:
+        return "官方 FA 实现（PyTorch 内置 pytorch_flash::flash_fwd_kernel）"
+    if "cudnn" in j:
+        return "cuDNN attention（cudnn 生成 kernel）"
+    if "cutlass" in j or "fmha" in j or "mem_efficient" in j:
+        return "memory-efficient（CUTLASS 系）"
+    if "softmax" in j or "sgemm" in j or "bmm" in j or "elementwise" in j:
+        return "MATH（非融合:bmm + softmax）"
+    return "未能判定"
+
+
+def sdpa_provenance(q, k, v, rounds=3):
+    """取证:此形状下 SDPA 实际派发到哪个 backend。不改计时协议,只加诊断。"""
+    from torch.nn.functional import scaled_dot_product_attention as _sdpa
+    out = {}
+    try:
+        params = torch.backends.cuda.SDPAParams(q, k, v, None, 0.0, True, True)
+        for nm in ("can_use_flash_attention", "can_use_efficient_attention",
+                   "can_use_cudnn_attention"):
+            f = getattr(torch.backends.cuda, nm, None)
+            if f is None:
+                continue
+            try:
+                out[nm] = bool(f(params, True))
+            except TypeError:
+                out[nm] = bool(f(params))
+    except Exception as ex:
+        out["SDPAParams"] = f"不可用: {ex}"
+
+    try:
+        from torch.profiler import profile, ProfilerActivity
+        def run():
+            return _sdpa(q, k, v, is_causal=True, enable_gqa=True)
+        for _ in range(2):
+            run()
+        torch.cuda.synchronize()
+        with profile(activities=[ProfilerActivity.CUDA]) as prof:
+            for _ in range(rounds):
+                run()
+            torch.cuda.synchronize()
+
+        def dev_t(e):
+            for a in ("device_time_total", "cuda_time_total"):
+                val = getattr(e, a, None)
+                if val is not None:
+                    return float(val)
+            return 0.0
+
+        rows = sorted(((e.key, dev_t(e)) for e in prof.key_averages()),
+                      key=lambda r: -r[1])
+        out["kernels"] = [kk for kk, t in rows if t > 0][:3]
+    except Exception as ex:
+        out["kernels"] = [f"profiler 不可用: {ex}"]
+    return out
+
+
+def print_sdpa_provenance(q, k, v):
+    """打印 sdpa 臂的坐标系,并返回 backend 判定字符串。"""
+    prov = sdpa_provenance(q, k, v)
+    print("  取证 — sdpa 臂实际派发目标:")
+    for nm in ("can_use_flash_attention", "can_use_efficient_attention",
+               "can_use_cudnn_attention"):
+        if nm in prov:
+            print(f"    {nm:28s}: {prov[nm]}")
+    if "SDPAParams" in prov:
+        print(f"    SDPAParams                   : {prov['SDPAParams']}")
+    for kk in prov.get("kernels", []):
+        print(f"    kernel: {kk[:88]}")
+    verdict = classify_backend(prov.get("kernels", []))
+    print(f"    ==> 判定: {verdict}")
+    return verdict
 
 def main():
     dev = "cuda"
@@ -100,6 +185,8 @@ def main():
     # FA2 FLOPs(causal 约一半):4*B*Hq*S^2*D/2
     fl = 4.0 * Bq * Hq * S * S * D / 2
     print(f"\n## FA2 B={Bq} Hq={Hq} Hkv={Hkv} S={S} D={D} causal fp16  (同一份 q/k/v,seed=4321)")
+    # 取证先行:先把 sdpa 臂的参照物钉下来,再报数字
+    sdpa_backend = print_sdpa_provenance(q, k, v)
     # 参考:torch sdpa(同时也是红线里点名的对照物之一)
     def sdpa():
         return torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
@@ -128,7 +215,8 @@ def main():
     if "cuda_v4" in d and "triton" in d:
         print(f"  ==> cuda_v4 / triton = {d['triton']/d['cuda_v4']*100:.1f}%")
     if "cuda_v4" in d and "torch_sdpa" in d:
-        print(f"  ==> cuda_v4 / sdpa   = {d['torch_sdpa']/d['cuda_v4']*100:.1f}%")
+        print(f"  ==> cuda_v4 / sdpa   = {d['torch_sdpa']/d['cuda_v4']*100:.1f}%"
+              f"   [参照物: {sdpa_backend}]")
 
 if __name__ == "__main__":
     main()
