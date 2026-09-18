@@ -100,6 +100,7 @@ L2 常驻区间里，三个版本的等效带宽都是理论峰值的 1.8 至 3.
 
 一句话收口：4090 上 v7（grid-stride two-pass）在 HBM-bound 区间达到 HBM 理论带宽的 94.5%，与官方 CUB 在测量分辨率内贴平；L2 常驻区间则是 CUB 快 12.1%（两项均 3 轮同口径计时，`records/data/exp_k04_reduce_hbmbound_calfix_3rounds.csv` 与 `records/data/exp_k04_cuda_reduce_calfix_3rounds.csv`）。所有标了库名的对照都经过调用点验真。
 
+
 ### softmax:与 cuDNN 的形状敏感性,加控制变量法归因
 
 我要测的算子：1024x1024 fp32 矩阵逐行做 softmax。

@@ -10,10 +10,10 @@
 
 ## 关于本仓
 
-本仓是**公开展示版**，我只放能被复现、被核验的东西：
+本仓是本项目的**公开展示版**，收录内容以可复现、可核验为限：
 
 - **收录**：十个算子的 CUDA kernel 源码与版本梯、benchmark 原始数据（`*/project-proof/data/`、`records/data/` 下的 CSV）、性能图表、采集与绘图脚本、各算子 README 与 [PORTFOLIO.md](PORTFOLIO.md)。
-- **未收录**：实验方法论文档、逐实验推导与记录、讲义与手写笔记，以及采集用的 `.ncu-rep` / `.nsys-rep` profiler 二进制原件。所以正文引用的「EXP-Kxx」是实验编号，它的完整记录不随本仓提供；但文中每个结论都可以用本仓收录的数据和脚本来复现或核验。
+- **未收录**：实验方法论文档、逐实验推导与记录、讲义与手写笔记、以及采集用的 `.ncu-rep` / `.nsys-rep` profiler 二进制原件。因此正文引用的「EXP-Kxx」为实验编号，其完整记录不随本仓提供；文中所有结论均可由本仓收录的数据与脚本复现或核验。
 
 ## 性能结果
 
@@ -23,7 +23,7 @@
 |---|---|---|
 | Tensor Core GEMM | v6 分层模板做到 **140.5±0.2 TFLOPS = 真 cuBLAS 的 91.6%**（4096³ fp16 输入 / fp32 累加，5 轮）。比上一级 v5 高的 +4.9% 经 SASS 归因＝cp.async 拷贝循环展开的编译期副作用，分层模板本身残差 −1.3%（在噪声内）。再上一级 v4 是 133.1±0.97 = 85.6%（CUDA 13.2；12.8 下为 77.9%） | EXP-K11,`gemm/project-proof/data/derived_exp-k11_codegen_attribution_5rounds.csv` |
 | FA2 forward | **34.8±0.12 TFLOPS**（S=4096，D=128，causal+GQA，全部 shape 通过 2e-2 正确性 gate）；只有同协议 Triton 版的 28%（跨 harness，推断级）—— 这就是 wmma 架构税的定量测量 | EXP-K03，`flash-attn/project-proof/data/derived_fa2_proto_stability.csv` |
-| reduce | HBM-bound 区间（1.07 GB）v7 达到 HBM 理论峰值的 **94.5%**(953.1 GB/s)，与官方 CUB 在测量分辨率内**贴平**（v7 反快 0.1%，与轮间 std 同量级）；L2 常驻区间（67 MB）反过来 CUB 快 **12.1%**；端到端从 347.6 ms 降到 0.291 ms，约 1193x（4070 Laptop 口径） | EXP-K04，`records/data/exp_k04_reduce_hbmbound_calfix_3rounds.csv`、`records/data/exp_k04_cuda_reduce_calfix_3rounds.csv` |
+| reduce | HBM-bound 区间（1.07 GB）v7 达到 HBM 理论峰值的 **94.5%**(953.1 GB/s)，与官方 CUB 在测量分辨率内**贴平**（v7 反快 0.1%，与轮间 std 同量级）；L2 常驻区间（67 MB）反过来 CUB 快 **12.1%**；端到端从 347.6 ms 降到 0.291 ms，约 1193x（4070 Laptop 口径，**该端到端最优在 Laptop 上是 v5，不是 v7** —— 「自写最优」随环境变，三个环境里分别是 v5 / v5 / v7） | EXP-K04，`records/data/exp_k04_reduce_hbmbound_calfix_3rounds.csv`、`records/data/exp_k04_cuda_reduce_calfix_3rounds.csv` |
 | softmax | 对齐形状 1024x1024 比 cuDNN 快 **6.7%**（0.007768 vs 0.008291 ms，3 轮）；非对齐的 1024x1500 反而被 cuDNN 快 9.9% —— 这是形状敏感性的代价。**这两个数字都只在工作集常驻 L2 的条件下取得**（1024x1024 fp32 = 8.4 MB，远小于 4090 的 72 MB L2；等效带宽 1080 GB/s 已超过 DRAM 峰值）。**放大到 HBM-bound 规模后领先完全消失** —— 8192x4096（268 MB）实测两者持平（3 轮，294.2 对 294.3 us，双双贴在 912 GB/s，即峰值的 90.5%）。手写的指令效率优势，只有在数据供给不成瓶颈时才兑现成时间 | EXP-K04，`records/data/exp_k04_softmax_3rounds.csv` |
 | gemv | v3 比真 `cublasSgemv` 快 **34.1%**（4096x2048 = 33.6 MB，3 轮；前一轮同协议为 37.8%，差异来自 cuBLAS 侧的轮间波动）。**这个幅度只在工作集常驻 L2 时成立** —— 33.6 MB 放得进 4090 的 72 MB L2，等效带宽 2634 GB/s 已是 DRAM 峰值的 2.6 倍；强制冷读后两者一起撞带宽墙（902 对 894 GB/s），差距收敛到 1.4% | EXP-K04、EXP-K09，`records/data/exp_k04_gemv_3rounds.csv` |
 | int8 quantize | v4 **5.57±0.03 µs**(1024² per-channel symmetric)；单 kernel 融合比 PyTorch eager 快 6.6x（4070 Laptop 口径，单轮） | EXP-K01,`records/data/exp_k01_int8_quantize_3rounds.csv` |
@@ -157,6 +157,7 @@ bash scripts/run_ncu_all.sh
 环境细节（GPU / CUDA / driver 与依赖）见各子项目 README；每个子项目自带 `project-proof/data/`（数字的原始出处）和 README。
 
 ## 实验记录摘要
+
 
 每个实验的结论摘要如下（完整实验记录与推导讲义未随本仓公开；下表中的 `records/data/*.csv` 为原始数据）：
 
