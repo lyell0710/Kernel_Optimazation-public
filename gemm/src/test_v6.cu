@@ -73,7 +73,9 @@ int main() {
         char ts[32]; time_t t = time(nullptr);
         strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%SZ", gmtime(&t));
         const char* sha = std::getenv("GIT_SHA");
-        csv << "# provenance: env=4090-container sha=" << (sha ? sha : "unknown")
+        const char* envl = std::getenv("BENCH_ENV");   // 换机时覆盖,默认保持原标签
+        csv << "# provenance: env=" << (envl ? envl : "4090-container")
+            << " sha=" << (sha ? sha : "unknown")
             << " cmd=\"BENCH_ITERS=" << iters << " gemm_v6_bench\" date=" << ts
             << " gpu=\"" << prop.name << "\"\n";
     }
@@ -112,6 +114,7 @@ int main() {
             {"v6_static", gemm_v6_static_smem}, // 对照:静态 smem
             {"v6_condcmt", gemm_v6_cond_commit}, // 对照:v5 式条件提交+变等待数
             {"v6_nounroll", gemm_v6_nounroll_copy}, // 对照:禁止展开 cp.async 拷贝循环
+            {"v6_tile64", gemm_v6_tile64},       // 对照:tile 128x128->64x64(与 v7 同几何)
             {"cublas", gemm_cublas},
         };
         double base = 0;

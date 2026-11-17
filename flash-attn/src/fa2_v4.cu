@@ -36,7 +36,7 @@
 //   末轮不发 G_K(t+1),PV 前的参数降为 0 清空队列。
 //   正确性完全押在 commit 的交替节奏上:任何一处多发/漏发一组,两个
 //   wait_prior 会同时指错对象——比 gemm v3 的单流双缓冲高一级危险。
-// 面试点:① 上述交错推导(共用一个组计数器,两条流如何各取所需);
+// 要点:① 上述交错推导(共用一个组计数器,两条流如何各取所需);
 // ② V 为什么不做双缓冲——V 的消费点唯一且已有 ②③④ 整段重叠窗口,双缓冲
 // 再花 16KB 换不来新的重叠;③ +7.1% 的解读(访存全藏后剩相位链)。
 // ============================================================================
@@ -119,7 +119,7 @@ __global__ void fa2_v4_kernel(const half* Q, const half* K, const half* V,
                 wmma::mma_sync(sc, af[kk], bf, sc);
             }
             // 与 v2/v3 的差异:S 即刻转 half 存 SP(逐元素转换合法性见
-            // gemm_v2 面试点②),softmax 读时再转回 float
+            // gemm_v2 要点②),softmax 读时再转回 float
             wmma::fragment<wmma::accumulator, 16, 16, 16, half> sh;
             #pragma unroll
             for (int e = 0; e < sh.num_elements; ++e)

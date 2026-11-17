@@ -6,7 +6,7 @@
 // forward 不物化 S×S 的 P,只存行统计量 LSE = m + log l(空间 O(S) 而非 O(S²));
 // backward 需要 P 时用 Q·Kᵀ 现场重算。所以本实现**不读任何 S×S 张量**。
 //
-// 【四行公式(白板必推)】
+// 【四行公式】
 //   Δ_i   = Σ_d O[i,d]·dO[i,d]                  每行的"输出已收敛度"
 //   dS_ij = P_ij · (dP_ij − Δ_i),  dP = dO·Vᵀ   softmax 的雅可比:减去行内加权均值
 //   dV = Pᵀ·dO     dQ = scale·(dS·K)      dK = scale·(dSᵀ·Q)

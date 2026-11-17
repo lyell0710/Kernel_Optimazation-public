@@ -1,0 +1,12 @@
+# provenance: env=h100-vast-51411946-sm90a-cuda13.0.3 sha=79912c6-arch90a cmd="BENCH_ITERS=50 gemm_bench" date=2026-09-18T17:03:03Z gpu="NVIDIA H100 80GB HBM3" driver=580.95.05 cuda=13.0 | note="**控制臂**：CMAKE_CUDA_ARCHITECTURES 90→90a、代码一行不动、重编。ELF 实测为 sm_90a，但 SASS 的 [A-Z]GMMA 计数仍为 0（wmma/mma.sync 源发不出 wgmma）；性能与 arch=90 一致 → 证明「改编译目标不够，必须改代码」。跑完 arch 已还原为 90。"
+version,m,n,k,latency_ms,tflops,speedup_vs_v0,max_rel_err,correctness_pass
+v0,4096,4096,4096,30.5456,4.5,1.00,7.58e-04,true
+v1,4096,4096,4096,14.2268,9.7,2.15,7.58e-04,true
+v2_wmma,4096,4096,4096,2.3114,59.5,13.22,0.00e+00,true
+v3_dbuf,4096,4096,4096,1.9469,70.6,15.69,0.00e+00,true
+v4_bigtile,4096,4096,4096,1.2686,108.3,24.08,0.00e+00,true
+v5_mmaPTX,4096,4096,4096,0.4867,282.4,62.77,0.00e+00,true
+v6_tmpl,4096,4096,4096,0.4841,283.9,63.10,0.00e+00,true
+v4_pad,4096,4096,4096,0.4889,281.1,62.48,0.00e+00,true
+v5_nopad,4096,4096,4096,1.2887,106.6,23.70,0.00e+00,true
+cublas,4096,4096,4096,0.1731,793.8,176.42,0.00e+00,true

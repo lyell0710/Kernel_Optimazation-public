@@ -1,0 +1,9 @@
+# provenance: env=h100-vast-51411946-sm90-cuda13.0.3 | gpu="NVIDIA H100 80GB HBM3" | cc=9.0 | L2=50.0MB | driver=580.95.05 | cuda_toolkit=13.0.3 | torch=2.14.0+cu130 | triton=3.8.0 | arch=sm_90 | sha=599d581 | cmd="gemv_bench" | date=2026-09-18T10:38Z | note="C++ bench 不写 provenance,此行由 2026-09-18T11:00Z 回溯补齐;CSV 路径写死为 project-proof/data/benchmark_results.csv,跑后改名;数据行未动"
+version,rows,cols,latency_ms,speedup_vs_baseline,max_diff,correctness_pass
+baseline,4096,2048,0.113395,1.00,1.9073e-05,true
+v0,4096,2048,0.013279,8.54,7.8201e-05,true
+v1,4096,2048,0.014370,7.89,7.8201e-05,true
+v2,4096,2048,0.014494,7.82,8.0109e-05,true
+v3,4096,2048,0.010866,10.44,7.8201e-05,true
+v4,4096,2048,0.015068,7.53,7.8201e-05,true
+cublas,4096,2048,0.014828,7.65,7.8201e-05,true

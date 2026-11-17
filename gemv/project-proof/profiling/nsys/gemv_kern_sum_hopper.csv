@@ -1,0 +1,9 @@
+Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name
+65.3,2134788,21,101656.6,100224.0,99232,122336,5162.1,"<unnamed>::gemv_baseline_kernel(const float *, const float *, float *, int, int)"
+6.7,218336,21,10397.0,10400.0,10144,10784,130.7,"void <unnamed>::gemv_v4_kernel<(int)128, (int)4>(const float *, const float *, float *, int, int)"
+6.4,209152,21,9959.6,9984.0,9760,10304,118.0,"void <unnamed>::gemv_v1_kernel<(int)256>(const float *, const float *, float *, int, int)"
+6.4,207936,21,9901.7,9856.0,9696,10176,140.4,"void <unnamed>::gemv_v2_kernel<(int)256, (int)4>(const float *, const float *, float *, int, int)"
+5.7,187680,21,8937.1,8960.0,8768,9056,79.8,"void <unnamed>::gemv_v0_kernel<(int)256>(const float *, const float *, float *, int, int)"
+5.2,170464,21,8117.3,8096.0,7968,8544,121.6,"void gemv2T_kernel_val<int, int, float, float, float, float, (int)128, (int)16, (int)4, (int)4, (bool)0, (bool)0, cublasGemvParamsEx<int, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>, float>>(T13, T6, T6)"
+4.3,140352,21,6683.4,6656.0,6560,6976,116.8,"<unnamed>::gemv_v3_kernel(const float *, const float *, float *, int, int)"
+

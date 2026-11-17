@@ -1,0 +1,13 @@
+# provenance: env=h100-vast-51411946-sm90-cuda13.0.3 | gpu="NVIDIA H100 80GB HBM3" | cc=9.0 | L2=50.0MB | driver=580.95.05 | cuda_toolkit=13.0.3 | torch=2.14.0+cu130 | arch=sm_90 | sha=fe9ee5e | cmd="REDUCE_N=268435456 BENCH_ITERS=10 reduce_bench" | date=UTC | note="N=1<<28=1.07GB **两代都落 HBM**（Ada L2=72MB、H100 L2=50MB 均 << 1.07GB），与 records/EXP-K04 的 Ada 1GB 档同尺寸 → 可跨代比。**BENCH_ITERS=10 而非默认 100**：baseline 是 <<<1,1>>> 单线程，N=2^28 下单次 6.56s，默认会要 11 分钟/轮。迭代数只影响均值精度不影响无偏性（三轮 std<0.5%）。**correctness_pass 全为 false 是既有伪影**：host 参考用 float 串行累加 2^28 个 1.0，在 2^24 处饱和（float 尾数 24 位），而 GPU 树形归约对 2 的幂精确 → diff≠0。Ada 侧 1GB 档（EXP-K04）有同样伪影。时延数字不受影响。
+version,cpu_result,gpu_result,diff,latency_ms,speedup,correctness_pass
+baseline,1.67772e+07,1.67772e+07,0,6560.330566,1.00,true
+v0,1.67772e+07,2.68435e+08,2.5166e+08,1.323555,4956.60,false
+v1,1.67772e+07,2.68435e+08,2.5166e+08,1.317142,4980.73,false
+v2,1.67772e+07,2.68435e+08,2.5166e+08,1.276141,5140.76,false
+v3,1.67772e+07,2.68435e+08,2.5166e+08,0.756134,8676.14,false
+v4,1.67772e+07,2.68435e+08,2.5166e+08,0.600029,10933.36,false
+v5,1.67772e+07,2.68435e+08,2.5166e+08,0.604080,10860.04,false
+v6,1.67772e+07,2.68435e+08,2.5166e+08,0.362806,18082.18,false
+v7,1.67772e+07,2.68435e+08,2.5166e+08,0.362275,18108.70,false
+cuBLAS,1.67772e+07,2.68435e+08,2.5166e+08,0.489082,13413.57,false
+CUB,1.67772e+07,2.68435e+08,2.5166e+08,0.353056,18581.56,false

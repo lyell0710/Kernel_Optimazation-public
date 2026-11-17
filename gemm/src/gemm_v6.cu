@@ -403,6 +403,16 @@ void gemm_v6(const half* A, const half* B, half* C, int M, int N, int K) {
     launch_v6<V6_128x128x32, WarpArr<2, 4>, Epi::Identity>(A, B, nullptr, C, M, N, K);
 }
 
+// 控制变量臂(EXP-K13 §1b 的归因用):把 CTA tile 从 128x128 降到 64x64,
+// **其余逐字相同**(同一份分层模板、同一套 mma.sync + cp.async)。
+// 目的:隔离"tile 几何 / 算术强度"这一项。
+//   本臂 AI = 2*64*64*32 / ((64+64)*32*2) = 32 FLOP/B —— 与 v7(wgmma) 的 tile 几何一致。
+// 判据:若本臂也≈69 TFLOPS,说明 v7 的 4.1x 降速来自 tile 而非 wgmma;
+//       若本臂明显更高,则 v7 的 wgmma 用法有问题。
+void gemm_v6_tile64(const half* A, const half* B, half* C, int M, int N, int K) {
+    launch_v6<CtaTile<64, 64, 32, 2>, WarpArr<2, 2>, Epi::Identity>(A, B, nullptr, C, M, N, K);
+}
+
 // 同 tile、只是换了 warp 排布(2x4 → 1x8:每 warp 128x16)——证明第②层可独立替换
 void gemm_v6_warp1x8(const half* A, const half* B, half* C, int M, int N, int K) {
     launch_v6<V6_128x128x32, WarpArr<1, 8>, Epi::Identity>(A, B, nullptr, C, M, N, K);

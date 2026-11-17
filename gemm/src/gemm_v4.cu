@@ -17,7 +17,7 @@
 // vs v3 +39%——版本梯对 cuBLAS 差距的主要收口(EXP-K02（CUDA Tensor Core GEMM 版本梯）)。
 // 资源:92 reg x 256 thr(≈23.5K/64K)+ 32KB smem → 2 block/SM(reg 限),
 // 理论 occupancy 33%,全梯最低。
-// 面试点:① occupancy 33% 最低却最快——Tensor Core 吞吐不靠线程数遮蔽
+// 要点:① occupancy 33% 最低却最快——Tensor Core 吞吐不靠线程数遮蔽
 // 延迟,靠 fragment 级 ILP(8 个 acc 无相互依赖,可交错发射)与 smem 复用
 // (af 一次 load 进 2 次 mma、bf 进 4 次);occupancy 是手段不是目标
 // (EXP-K02 §6)。② 为什么不再加大 BK:算术强度与 BK 无关,BK 翻倍只让
@@ -89,7 +89,7 @@ __global__ void gemm_v4_kernel(const half* A, const half* B, half* C,
         __syncthreads();   // 防下一轮 cp.async 覆盖 buf[p] 时慢 warp 仍在读(WAR,同 v3)
         p ^= 1;
     }
-    // 写回:同 v2/v3(逐元素 fp32→fp16 后直写,合法性见 gemm_v2 文件头面试点②)
+    // 写回:同 v2/v3(逐元素 fp32→fp16 后直写,合法性见 gemm_v2 文件头要点②)
     #pragma unroll
     for (int i = 0; i < 4; ++i)
         #pragma unroll

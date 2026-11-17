@@ -10,7 +10,7 @@
 // src/layers.py precompute_rope 的 cat((freqs, freqs))),所以上式右侧
 // 两行共用同一个 cos[i]/sin[i] —— 这是本算子能把访存砍半的结构前提。
 //
-// 【命名陷阱,面试高频】vLLM 把这种「前后半段」布局叫 is_neox=true,
+// 【命名陷阱】vLLM 把这种「前后半段」布局叫 is_neox=true,
 // 而 GPT-J 式的「奇偶交错」叫 is_neox=false。HF 的 llama/Qwen 用的是
 // 前后半段,对应 vLLM 的 neox=true。两种布局互换不会报错、不会 NaN,
 // 只会让模型输出变成乱码 —— llm-engine EXP-D05（RoPE 对齐）的对拍防的就是这一处。

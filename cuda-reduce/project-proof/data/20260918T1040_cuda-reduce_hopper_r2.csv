@@ -1,0 +1,13 @@
+# provenance: env=h100-vast-51411946-sm90-cuda13.0.3 | gpu="NVIDIA H100 80GB HBM3" | cc=9.0 | L2=50.0MB | driver=580.95.05 | cuda_toolkit=13.0.3 | torch=2.14.0+cu130 | triton=3.8.0 | arch=sm_90 | sha=599d581 | cmd="reduce_bench" | date=2026-09-18T10:40Z | note="C++ bench 不写 provenance,此行由 2026-09-18T11:00Z 回溯补齐;CSV 路径写死为 project-proof/data/benchmark_results.csv,跑后改名;数据行未动"
+version,cpu_result,gpu_result,diff,latency_ms,speedup,correctness_pass
+baseline,1.67772e+07,1.67772e+07,0,410.070862,1.00,true
+v0,1.67772e+07,1.67772e+07,0,0.110496,3711.18,true
+v1,1.67772e+07,1.67772e+07,0,0.109757,3736.16,true
+v2,1.67772e+07,1.67772e+07,0,0.107033,3831.25,true
+v3,1.67772e+07,1.67772e+07,0,0.074813,5481.27,true
+v4,1.67772e+07,1.67772e+07,0,0.065331,6276.80,true
+v5,1.67772e+07,1.67772e+07,0,0.070881,5785.32,true
+v6,1.67772e+07,1.67772e+07,0,0.033002,12425.67,true
+v7,1.67772e+07,1.67772e+07,0,0.032818,12495.33,true
+cuBLAS,1.67772e+07,1.67772e+07,0,0.058377,7024.53,true
+CUB,1.67772e+07,1.67772e+07,0,0.032082,12781.99,true

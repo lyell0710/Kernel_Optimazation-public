@@ -21,7 +21,7 @@ import torch
 from torch.utils.cpp_extension import load
 
 HERE = pathlib.Path(__file__).resolve().parent
-PEAK_GBPS = 1008.0          # RTX 4090 GDDR6X 理论峰值
+PEAK_GBPS = float(os.environ.get("PEAK_GBPS", "1008.0"))   # RTX 4090 GDDR6X 理论峰值;换机用 PEAK_GBPS 覆盖
 
 # ---------------------------------------------------------------------------
 # 可选的 Triton 臂:实现在姊妹仓 triton-kernels/src/llm_fused.py(它的正主),
@@ -32,6 +32,8 @@ PEAK_GBPS = 1008.0          # RTX 4090 GDDR6X 理论峰值
 # 找不到姊妹仓时静默跳过,本 bench 仍可独立运行。
 # ---------------------------------------------------------------------------
 TRITON_SRC = os.environ.get("TRITON_KERNELS_SRC", "/root/projects/triton-kernels/src")
+# 编译目标架构。默认保持原值 sm_89(4090 口径);换代硬件时用 CUDA_ARCH 覆盖。
+CUDA_ARCH = os.environ.get("CUDA_ARCH", "sm_89")
 try:
     sys.path.insert(0, TRITON_SRC)
     from llm_fused import fused_add_rmsnorm as _triton_fused
@@ -55,7 +57,7 @@ def build():
                 # 不开 --use_fast_math:本算子是访存主导,快速数学(影响除法/超越函数)
                 # 没有性能价值,却会让 rsqrtf 的舍入偏离 PyTorch,给「与 eager 的
                 # 数值差异」引入一个无法归因的来源。与本仓其他子项目的 -O3 口径一致。
-                extra_cuda_cflags=["-O3", "-arch=sm_89"],
+                extra_cuda_cflags=["-O3", f"-arch={CUDA_ARCH}"],
                 verbose=False)
 
 
@@ -112,9 +114,14 @@ def provenance(cmd):
             text=True).splitlines()[0].strip()
     except Exception:
         drv = "unknown"
-    return (f'# provenance: env=venv:{sys.prefix} sha={sha} cmd="{cmd}" date={ts} '
-            f'gpu="{torch.cuda.get_device_name(0)}" driver={drv} '
-            f'cuda={torch.version.cuda} torch={torch.__version__}')
+    # 同 bench_common:把硬件身份与编译架构写进文件本身(跨代溯源要求)。
+    cc = torch.cuda.get_device_capability(0)
+    l2 = torch.cuda.get_device_properties(0).L2_cache_size / 1024 / 1024
+    envl = os.environ.get("BENCH_ENV", f"venv:{sys.prefix}")
+    return (f'# provenance: env={envl} sha={sha} cmd="{cmd}" date={ts} '
+            f'gpu="{torch.cuda.get_device_name(0)}" cc={cc[0]}.{cc[1]} '
+            f'L2={l2:.1f}MB driver={drv} cuda={torch.version.cuda} '
+            f'torch={torch.__version__} arch={CUDA_ARCH}')
 
 
 def main():

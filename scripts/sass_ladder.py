@@ -15,7 +15,7 @@ SASS 在三件事上比计数器更硬:
    不初始化 CUDA、不打开设备节点、不碰 GPU。在共享机器上跑它对别人零影响。
 3. **它能证伪源码注释。** 「我写了 float4 所以向量化了」是意图;
    `LDG.E.128` 出现几条是事实。本仓曾有五处「16 B 向量化」的记载被这一条判死
-   (见 `docs/sass_evidence_ladder.md` §6.1;同一结论后来由计数器侧的
+   (见 `docs/profiling/sass_evidence_ladder.md` §6.1;同一结论后来由计数器侧的
    L1TEX 扇区数独立复现,见 EXP-K07 §6.4)。其中 `fused-norm` 已按同一判据
    定位根因并改好,重编后 v3 的 `LDG.E.128` 由 0 变 4;剩下四处仍未兑现。
    同一条判据既能判死也能验收,验收全程静态、不碰 GPU。
@@ -34,11 +34,11 @@ SASS 是**静态条数**,不是动态执行次数,更不是时间。以下一概
 - **cache 命中率 / bank conflict / sector 利用率 / stall 分解 / achieved occupancy**
   ——本质上就是计数器量,SASS 里没有承载字段。这些数在仓内 `.ncu-rep` 里,
   本机 `ncu --import` 纯读文件即可取出(不需要 profiling 权限),
-  读法与口径见 `docs/sass_evidence_ladder.md` §7.2。
+  读法与口径见 `docs/profiling/sass_evidence_ladder.md` §7.2。
 - **launch 次数与 launch 开销**——host 侧行为,cubin 里没有。用 nsys。
 
 理论 occupancy 不在此列:它由编译期资源(REG/SMEM)+ 架构常数算出,
-本脚本给出前者,算法见 `docs/sass_evidence_ladder.md`。
+本脚本给出前者,算法见 `docs/profiling/sass_evidence_ladder.md`。
 
 ## 计数口径(读数字前必看,踩过的坑都在这)
 
@@ -642,8 +642,8 @@ def main():
     ap = argparse.ArgumentParser(
         description="按版本梯逐 kernel 输出 SASS 判据表(纯静态,不碰 GPU)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="判据的含义与本机的替代办法见 docs/sass_evidence_ladder.md;"
-               "有计数器时该看什么见 docs/ncu_reading_guide.md。")
+        epilog="判据的含义与本机的替代办法见 docs/profiling/sass_evidence_ladder.md;"
+               "有计数器时该看什么见 docs/profiling/ncu_reading_guide.md。")
     ap.add_argument("--op", action="append", choices=sorted(OPS),
                     help="只看这个算子(可重复)")
     ap.add_argument("--json", action="store_true", help="输出 JSON(含完整助记符直方图)")
@@ -675,7 +675,7 @@ def main():
             print()
             return 0
         print("sm_75 → sm_89 重编等价性核验:抽内嵌 PTX,本机 ptxas -arch=sm_89 -O3 重编,")
-        print("再用同一套判据逐项对比。全程静态,不碰 GPU。口径见 docs/sass_evidence_ladder.md §4 第 5 条。")
+        print("再用同一套判据逐项对比。全程静态,不碰 GPU。口径见 docs/profiling/sass_evidence_ladder.md §4 第 5 条。")
         for o in ops:
             report_recheck(o, OPS[o])
         print(f"\n{'=' * 78}\n重编核验完成。判据全同的项可跨 arch 直接引用;"
@@ -702,7 +702,7 @@ def main():
         missing += 0 if r["exists"] else 1
     print(f"\n{'=' * 78}\n完成:{len(ops) - missing}/{len(ops)} 个算子有产物。"
           f"{'' if not missing else f' {missing} 个缺产物,按上面的构建命令补。'}")
-    print("判据怎么读、答不了的怎么办:docs/sass_evidence_ladder.md")
+    print("判据怎么读、答不了的怎么办:docs/profiling/sass_evidence_ladder.md")
     return 0
 
 

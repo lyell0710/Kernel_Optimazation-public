@@ -16,7 +16,7 @@
 // (EXP-K03（CUDA FA2 forward 简化版版本梯）);资源:72 reg / 128 thr / 动态 smem 90.75KB → 1 block/SM,
 // 理论 occupancy 8.3%。v4 把 ① 全部预取重叠后仅 +7.1%(EXP-K03 §6)——
 // 瓶颈是这条相位链本身:本文件就是「wmma 架构税」的实体。
-// 面试点:① softmax 为什么必须出 fragment(映射私有);② O 的 ×α 重缩放
+// 要点:① softmax 为什么必须出 fragment(映射私有);② O 的 ×α 重缩放
 // 为什么同样做不进 fragment——α 按行,而 fragment 元素不知道自己属于哪一
 // 行,故 O 只能驻 smem 按行缩放;③ P 的 padding 列写 0 = causal mask 的
 // wmma 形态(⑤ 会把整 64 列乘进去,mask 即零填充)。
@@ -124,7 +124,7 @@ __global__ void fa2_v2_kernel(const half* Q, const half* K, const half* V,
             float sum = 0.f;
             for (int j = 0; j < BN; ++j) {
                 // j >= jend 写 0:P 的因果/越界列必须清零——⑤ 的 wmma 把
-                // 整 64 列乘进去,mask 即零填充(面试点③)
+                // 整 64 列乘进去,mask 即零填充(要点③)
                 float p = j < jend ? __expf(Ssm[tid * LDS + j] * scale - mn) : 0.f;
                 Psm[tid * LDP + j] = __float2half(p);
                 sum += p;
@@ -153,7 +153,7 @@ __global__ void fa2_v2_kernel(const half* Q, const half* K, const half* V,
                 wmma::mma_sync(pv, pf, vf, pv);
             }
             // wmma 无「累加到内存」原语:load 旧 O → 逐元素加 → store 回;
-            // 逐元素加合法:同 shape accumulator 映射一致(见 gemm_v2 面试点②)
+            // 逐元素加合法:同 shape accumulator 映射一致(见 gemm_v2 要点②)
             float* optr = &Osm[(warp * 16) * FA_D + c * 16];
             wmma::load_matrix_sync(oacc, optr, FA_D, wmma::mem_row_major);
             #pragma unroll

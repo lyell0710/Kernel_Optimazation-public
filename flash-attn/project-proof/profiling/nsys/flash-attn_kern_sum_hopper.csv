@@ -1,0 +1,9 @@
+Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name
+37.6,1379067514,168,8208735.2,1669331.0,162048,24908869,9762168.1,"fa2_v0_kernel(const __half *, const __half *, const __half *, __half *, int, int, int, bool)"
+30.1,1102175530,168,6560568.6,1368978.0,142048,19977793,7809291.1,"fa2_v1_kernel(const __half *, const __half *, const __half *, __half *, int, int, int, bool)"
+8.7,317073500,168,1887342.3,532464.5,119552,5670570,2080661.9,"fa2_v2_kernel(const __half *, const __half *, const __half *, __half *, int, int, int, bool)"
+7.6,280199267,168,1667852.8,466529.0,94432,4959496,1853414.8,"fa2_v3_kernel(const __half *, const __half *, const __half *, __half *, int, int, int, bool)"
+7.2,263272764,168,1567099.8,439617.0,87552,4673288,1746600.7,"fa2_v4_kernel(const __half *, const __half *, const __half *, __half *, int, int, int, bool)"
+7.1,260500344,168,1550597.3,430320.0,86848,4648777,1729219.6,"fa2_v5_kernel(const __half *, const __half *, const __half *, __half *, int, int, int, bool)"
+1.7,61763579,8,7720447.4,1980003.0,275809,37299544,12580278.6,"ref_kernel(const __half *, const __half *, const __half *, __half *, int, int, int, bool)"
+

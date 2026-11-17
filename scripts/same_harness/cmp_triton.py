@@ -22,6 +22,9 @@ TSRC = os.environ.get("TRITON_KERNELS_SRC", os.path.expanduser("~/triton-kernels
 ROUNDS = int(os.environ.get("ROUNDS", "3"))
 ITERS  = int(os.environ.get("ITERS", "50"))
 WARMUP = int(os.environ.get("WARMUP", "20"))
+# 编译目标架构。默认保持原值 sm_89(4090 口径);换代硬件时用 CUDA_ARCH 覆盖,
+# 因为 sm_89 的 cubin 无法在 sm_90 上加载(会退化成 "no kernel image")。
+CUDA_ARCH = os.environ.get("CUDA_ARCH", "sm_89")
 
 def build_ext():
     from torch.utils.cpp_extension import load
@@ -33,7 +36,7 @@ def build_ext():
                  os.path.join(ROOT, "flash-attn/src/fa2_v4.cu")],
         extra_include_paths=[os.path.join(ROOT, "gemm/include"),
                              os.path.join(ROOT, "flash-attn/include")],
-        extra_cuda_cflags=["-O3", "-arch=sm_89", "--expt-relaxed-constexpr"],
+        extra_cuda_cflags=["-O3", f"-arch={CUDA_ARCH}", "--expt-relaxed-constexpr"],
         extra_ldflags=["-lcublas"],
         verbose=False)
 

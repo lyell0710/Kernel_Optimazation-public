@@ -1,0 +1,20 @@
+# provenance: env=h100-vast-51411946-sm90-cuda13.0.3 sha=b5000f8-tile64 cmd="BENCH_ITERS=50 gemm_v6_bench" date=2026-09-18T15:37:58Z gpu="NVIDIA H100 80GB HBM3"
+group,case,m,n,k,latency_ms,tflops,extra,speedup,absmax_rel_err,pass
+A_policy,v5_mmaPTX,4096,4096,4096,0.4916,279.5,,0.000,0.000e+00,true
+A_policy,v6_2x4_s2,4096,4096,4096,0.4866,282.4,,1.000,0.000e+00,true
+A_policy,v6_1x8_s2,4096,4096,4096,0.5677,242.1,,0.857,0.000e+00,true
+A_policy,v6_2x4_s3,4096,4096,4096,0.4771,288.1,,1.020,0.000e+00,true
+A_policy,v6_rtwait,4096,4096,4096,0.4827,284.7,,1.008,0.000e+00,true
+A_policy,v6_static,4096,4096,4096,0.4840,284.0,,1.005,0.000e+00,true
+A_policy,v6_condcmt,4096,4096,4096,0.4801,286.3,,1.014,0.000e+00,true
+A_policy,v6_nounroll,4096,4096,4096,0.4962,277.0,,0.981,0.000e+00,true
+A_policy,v6_tile64,4096,4096,4096,0.8903,154.4,,0.547,0.000e+00,true
+A_policy,cublas,4096,4096,4096,0.1734,792.7,,2.807,0.000e+00,true
+B_epilogue,fused_vs_ref,2048,2048,2048,,,,,6.150e-04,true
+B_epilogue,timing_fused,2048,2048,2048,0.0711,,,
+B_epilogue,timing_two_pass_est,2048,2048,2048,0.1409,,,,
+B_epilogue,fused_tflops,2048,2048,2048,,241.8,,,
+C_splitk,split1,1024,1024,8192,0.1578,108.9,split=1,,,
+C_splitk,split2,1024,1024,8192,0.0953,180.2,split=2,1.655,5.903e-04,true
+C_splitk,split4,1024,1024,8192,0.0788,218.1,split=4,2.003,5.903e-04,true
+C_splitk,split8,1024,1024,8192,0.0990,173.5,split=8,1.594,5.903e-04,true

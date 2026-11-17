@@ -1,0 +1,12 @@
+# provenance: env=h100-vast-51411946-sm90-cuda13.0.3 sha=31b3ee6-arch90+ab cmd="BENCH_ITERS=50 gemm_bench" date=2026-09-18T11:33:25Z gpu="NVIDIA H100 80GB HBM3" driver=580.95.05 cuda=13.0
+version,m,n,k,latency_ms,tflops,speedup_vs_v0,max_rel_err,correctness_pass
+v0,4096,4096,4096,30.5779,4.5,1.00,7.58e-04,true
+v1,4096,4096,4096,14.2351,9.7,2.15,7.58e-04,true
+v2_wmma,4096,4096,4096,2.3285,59.0,13.13,0.00e+00,true
+v3_dbuf,4096,4096,4096,1.9563,70.3,15.63,0.00e+00,true
+v4_bigtile,4096,4096,4096,1.2662,108.5,24.15,0.00e+00,true
+v5_mmaPTX,4096,4096,4096,0.4861,282.7,62.90,0.00e+00,true
+v6_tmpl,4096,4096,4096,0.4812,285.6,63.54,0.00e+00,true
+v4_pad,4096,4096,4096,0.4863,282.6,62.87,0.00e+00,true
+v5_nopad,4096,4096,4096,1.3562,101.3,22.55,0.00e+00,true
+cublas,4096,4096,4096,0.1769,776.8,172.83,0.00e+00,true

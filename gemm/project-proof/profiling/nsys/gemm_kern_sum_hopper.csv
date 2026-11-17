@@ -1,0 +1,10 @@
+Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name
+45.0,215518284,7,30788326.3,30800267.0,30733867,30842763,42430.8,"gemm_v0_kernel(const __half *, const __half *, __half *, int, int, int)"
+21.0,100287916,7,14326845.1,14329172.0,14312564,14336436,9329.4,"gemm_v1_kernel(const __half *, const __half *, __half *, int, int, int)"
+11.8,56255502,24,2343979.3,2316708.0,2311652,2381251,33325.9,"gemm_v2_kernel(const __half *, const __half *, __half *, int, int, int)"
+10.1,48301443,24,2012560.1,2020850.5,1956514,2022467,21461.6,"gemm_v3_kernel(const __half *, const __half *, __half *, int, int, int)"
+6.4,30540650,24,1272527.1,1272481.5,1272034,1273281,330.4,"gemm_v4_kernel(const __half *, const __half *, __half *, int, int, int)"
+2.4,11699377,24,487474.0,487057.0,485409,491904,1462.1,"gemm_v5_kernel(const __half *, const __half *, __half *, int, int, int)"
+2.4,11564400,24,481850.0,481473.0,477696,486689,2716.7,"void gemm_v6_kernel<CtaTile<(int)128, (int)128, (int)32, (int)2>, WarpArr<(int)2, (int)4>, (Epi)0, (bool)0, (bool)1, (bool)0, (bool)0, (bool)1>(const __half *, const __half *, const __half *, float *, __half *, int, int, int, int)"
+0.9,4259556,25,170382.2,170304.0,169984,171424,290.6,nvjet_sm90_hsh_256x128_64x4_1x2_h_bz_coopA_NNT
+

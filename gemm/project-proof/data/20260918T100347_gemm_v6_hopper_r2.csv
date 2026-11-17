@@ -1,0 +1,19 @@
+# provenance: env=h100-vast-51411946-sm90-cuda13.0.3 | gpu="NVIDIA H100 80GB HBM3" | cc=9.0 | L2=50.0MB | driver=580.95.05 | cuda_toolkit=13.0.3 | cuda_driver_api=13.0 | torch=2.14.0+cu130 | triton=3.8.0 | arch=sm_90  sha=67a0fcb cmd="BENCH_ITERS=50 gemm_v6_bench" date=2026-09-18T10:03:47Z | prov_fix=2026-09-18T10:20Z "env 原值=4090-container(Ada 侧模板/venv 前缀残留);仅注释行更正,数字未动"
+group,case,m,n,k,latency_ms,tflops,extra,speedup,absmax_rel_err,pass
+A_policy,v5_mmaPTX,4096,4096,4096,0.4915,279.6,,0.000,0.000e+00,true
+A_policy,v6_2x4_s2,4096,4096,4096,0.4829,284.6,,1.000,0.000e+00,true
+A_policy,v6_1x8_s2,4096,4096,4096,0.5669,242.4,,0.852,0.000e+00,true
+A_policy,v6_2x4_s3,4096,4096,4096,0.4767,288.3,,1.013,0.000e+00,true
+A_policy,v6_rtwait,4096,4096,4096,0.4829,284.6,,1.000,0.000e+00,true
+A_policy,v6_static,4096,4096,4096,0.4835,284.3,,0.999,0.000e+00,true
+A_policy,v6_condcmt,4096,4096,4096,0.4801,286.3,,1.006,0.000e+00,true
+A_policy,v6_nounroll,4096,4096,4096,0.4965,276.8,,0.972,0.000e+00,true
+A_policy,cublas,4096,4096,4096,0.1734,792.6,,2.785,0.000e+00,true
+B_epilogue,fused_vs_ref,2048,2048,2048,,,,,6.150e-04,true
+B_epilogue,timing_fused,2048,2048,2048,0.0714,,,
+B_epilogue,timing_two_pass_est,2048,2048,2048,0.1413,,,,
+B_epilogue,fused_tflops,2048,2048,2048,,240.7,,,
+C_splitk,split1,1024,1024,8192,0.1580,108.8,split=1,,,
+C_splitk,split2,1024,1024,8192,0.0955,179.9,split=2,1.655,5.903e-04,true
+C_splitk,split4,1024,1024,8192,0.0788,218.0,split=4,2.005,5.903e-04,true
+C_splitk,split8,1024,1024,8192,0.0990,173.5,split=8,1.595,5.903e-04,true

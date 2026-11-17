@@ -14,7 +14,7 @@
 // 性能:1.536±0.008 ms = 89.5±0.46 TFLOPS = 真 cuBLAS 57.6%,vs v1 x13.8
 // ——全梯最大台阶(EXP-K02（CUDA Tensor Core GEMM 版本梯）)。资源:54 reg / 8KB smem / 128 thr →
 // 9 block/SM(reg 限),理论 occupancy 75%。
-// 面试点:① x13.8 的台阶来自指令世代而非访存微调(v0→v1 仅 +25% 为对照);
+// 要点:① x13.8 的台阶来自指令世代而非访存微调(v0→v1 仅 +25% 为对照);
 // ② 写回段 fp32→fp16 的逐元素转换为何合法:同 shape 的 accumulator
 // fragment 在同架构上 lane→元素映射一致(wmma 唯一可依赖的对称性)——但
 // 映射本身不公开,这正是 FA2 行级 softmax 做不进 fragment 的根源
@@ -78,7 +78,7 @@ __global__ void gemm_v2_kernel(const half* A, const half* B, half* C,
     }
     // [写回段] 各 warp 的输出 tile 两两不相交 → 直写全局即可,half 16x16
     // store 已按行合并。acc 为 fp32 fragment 而 C 为 half:先逐元素转出
-    // half accumulator fragment 再 store(合法性见文件头面试点②)。
+    // half accumulator fragment 再 store(合法性见文件头要点②)。
     #pragma unroll
     for (int i = 0; i < 2; ++i)
         #pragma unroll

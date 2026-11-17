@@ -1,0 +1,20 @@
+# provenance: env=h100-vast-51411946-sm90a-cuda13.0.3 sha=79912c6-arch90a cmd="BENCH_ITERS=50 gemm_v6_bench" date=2026-09-18T17:03:19Z gpu="NVIDIA H100 80GB HBM3" | note="**控制臂**：CMAKE_CUDA_ARCHITECTURES 90→90a、代码一行不动、重编。ELF 实测为 sm_90a，但 SASS 的 [A-Z]GMMA 计数仍为 0（wmma/mma.sync 源发不出 wgmma）；性能与 arch=90 一致 → 证明「改编译目标不够，必须改代码」。跑完 arch 已还原为 90。"
+group,case,m,n,k,latency_ms,tflops,extra,speedup,absmax_rel_err,pass
+A_policy,v5_mmaPTX,4096,4096,4096,0.4920,279.3,,0.000,0.000e+00,true
+A_policy,v6_2x4_s2,4096,4096,4096,0.4844,283.7,,1.000,0.000e+00,true
+A_policy,v6_1x8_s2,4096,4096,4096,0.5666,242.6,,0.855,0.000e+00,true
+A_policy,v6_2x4_s3,4096,4096,4096,0.4765,288.4,,1.017,0.000e+00,true
+A_policy,v6_rtwait,4096,4096,4096,0.4831,284.5,,1.003,0.000e+00,true
+A_policy,v6_static,4096,4096,4096,0.4836,284.2,,1.002,0.000e+00,true
+A_policy,v6_condcmt,4096,4096,4096,0.4807,285.9,,1.008,0.000e+00,true
+A_policy,v6_nounroll,4096,4096,4096,0.4971,276.5,,0.974,0.000e+00,true
+A_policy,v6_tile64,4096,4096,4096,0.8896,154.5,,0.545,0.000e+00,true
+A_policy,cublas,4096,4096,4096,0.1734,792.8,,2.794,0.000e+00,true
+B_epilogue,fused_vs_ref,2048,2048,2048,,,,,6.150e-04,true
+B_epilogue,timing_fused,2048,2048,2048,0.0717,,,
+B_epilogue,timing_two_pass_est,2048,2048,2048,0.1417,,,,
+B_epilogue,fused_tflops,2048,2048,2048,,239.8,,,
+C_splitk,split1,1024,1024,8192,0.1580,108.7,split=1,,,
+C_splitk,split2,1024,1024,8192,0.0952,180.4,split=2,1.659,5.903e-04,true
+C_splitk,split4,1024,1024,8192,0.0786,218.5,split=4,2.009,5.903e-04,true
+C_splitk,split8,1024,1024,8192,0.0990,173.5,split=8,1.595,5.903e-04,true

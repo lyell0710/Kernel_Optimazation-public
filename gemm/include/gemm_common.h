@@ -21,9 +21,17 @@ void gemm_v2(const half* A, const half* B, half* C, int M, int N, int K);
 void gemm_v3(const half* A, const half* B, half* C, int M, int N, int K);
 void gemm_v4(const half* A, const half* B, half* C, int M, int N, int K);
 void gemm_v5(const half* A, const half* B, half* C, int M, int N, int K);
+// 反例臂(EXP-K13 §2 归因用):v5_nopad = v5 去掉 smem padding(行宽 40/136 → 32/128);
+// v4_pad = v4 加上 v5 的 padding。两者只在行宽上与各自原版不同,其余逐字相同,
+// 用于判定「Hopper 上 v4→v5 的 2.6x 是否随 padding 迁移」。
+void gemm_v5_nopad(const half* A, const half* B, half* C, int M, int N, int K);
+void gemm_v4_pad(const half* A, const half* B, half* C, int M, int N, int K);
 // v6:分层模板(CTA tile / warp 排布 / 指令 / epilogue 四层 policy)+ split-K。
 // 契约同 v4/v5:M,N % 128 == 0 且 K % 32 == 0;split 版另需 K % (32*split) == 0。
 void gemm_v6(const half* A, const half* B, half* C, int M, int N, int K);
+// 控制变量臂(EXP-K13 §1b):CTA tile 128x128 → 64x64,其余逐字相同。
+// 用于隔离 v7(wgmma) 的 4.1x 降速是来自 tile 几何还是 wgmma 本身。
+void gemm_v6_tile64(const half* A, const half* B, half* C, int M, int N, int K);
 void gemm_v6_nounroll_copy(const half* A, const half* B, half* C, int M, int N, int K);
 void gemm_v6_cond_commit(const half* A, const half* B, half* C, int M, int N, int K);
 void gemm_v6_static_smem(const half* A, const half* B, half* C, int M, int N, int K);

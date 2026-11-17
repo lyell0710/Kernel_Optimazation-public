@@ -16,7 +16,11 @@ import sys
 
 import torch
 
-PEAK_GBPS = 1008.0     # RTX 4090 GDDR6X 理论峰值;超过它即说明数据落在 L2
+# 硬件常量可用环境变量覆盖,默认保持 4090 口径(Ada 侧复现不受影响);
+# 换机时必须覆盖这两项:PEAK_GBPS 错则 pct_peak 列全错,CUDA_ARCH 错则编出
+# 别代的码(靠驱动 JIT 才能跑,时延不可比 —— 本仓 Hopper 一轮踩过)。
+PEAK_GBPS = float(os.environ.get("PEAK_GBPS", "1008.0"))
+CUDA_ARCH = os.environ.get("CUDA_ARCH", "sm_89")
 
 
 def build_ext(name, here, sources, include=None):
@@ -40,7 +44,9 @@ def build_ext(name, here, sources, include=None):
                 # 不开 --use_fast_math:这几个算子都是访存主导,快速数学
                 # 没有性能价值,却会让超越函数的舍入偏离 PyTorch,给「与 eager
                 # 的数值差异」引入无法归因的来源。与本仓其他子项目的 -O3 一致。
-                extra_cuda_cflags=["-O3", "-arch=sm_89"],
+                # 架构用 CUDA_ARCH 覆盖(默认 sm_89 = 4090 口径)。换代硬件必须显式
+                # 指定:不设时编出来的码在目标卡上只能靠驱动 JIT,时延不可比。
+                extra_cuda_cflags=["-O3", f"-arch={CUDA_ARCH}"],
                 verbose=False)
 
 
@@ -83,9 +89,15 @@ def provenance(here, cmd):
             text=True).splitlines()[0].strip()
     except Exception:
         drv = "unknown"
-    return (f'# provenance: env=venv:{sys.prefix} sha={sha} cmd="{cmd}" date={ts} '
-            f'gpu="{torch.cuda.get_device_name(0)}" driver={drv} '
-            f'cuda={torch.version.cuda} torch={torch.__version__}')
+    # 跨代溯源要求把「哪一代硬件 + 编了哪个架构」写进文件本身,不能只靠路径推断:
+    # L2 容量区分两代卡(4090=72MB / H100=50MB),arch 区分码是原生还是驱动 JIT 的。
+    cc = torch.cuda.get_device_capability(0)
+    l2 = torch.cuda.get_device_properties(0).L2_cache_size / 1024 / 1024
+    envl = os.environ.get("BENCH_ENV", f"venv:{sys.prefix}")
+    return (f'# provenance: env={envl} sha={sha} cmd="{cmd}" date={ts} '
+            f'gpu="{torch.cuda.get_device_name(0)}" cc={cc[0]}.{cc[1]} '
+            f'L2={l2:.1f}MB driver={drv} cuda={torch.version.cuda} '
+            f'torch={torch.__version__} arch={CUDA_ARCH}')
 
 
 def open_csv(default_path, here, cmd, header):

@@ -73,6 +73,8 @@ int main() {
     struct { const char* name; Fn fn; } vs[] = {
         {"v0", gemm_v0}, {"v1", gemm_v1}, {"v2_wmma", gemm_v2},
         {"v3_dbuf", gemm_v3}, {"v4_bigtile", gemm_v4}, {"v5_mmaPTX", gemm_v5}, {"v6_tmpl", gemm_v6},
+        // 反例臂:只改 smem 行宽(去/加 padding),用于锁定 v4→v5 的归因(EXP-K13 §2)
+        {"v4_pad", gemm_v4_pad}, {"v5_nopad", gemm_v5_nopad},
         {"cublas", gemm_cublas}};
 
     const char* outp = std::getenv("BENCH_OUT");          // CORE 铁律5:UTC 前缀新文件
@@ -84,7 +86,9 @@ int main() {
         char ts[32]; time_t t = time(nullptr);
         strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%SZ", gmtime(&t));
         const char* sha = std::getenv("GIT_SHA");
-        csv << "# provenance: env=4090-container sha=" << (sha ? sha : "unknown")
+        const char* envl = std::getenv("BENCH_ENV");   // 换机时覆盖,默认保持原标签
+        csv << "# provenance: env=" << (envl ? envl : "4090-container")
+            << " sha=" << (sha ? sha : "unknown")
             << " cmd=\"BENCH_ITERS=" << iters << " gemm_bench\" date=" << ts
             << " gpu=\"" << prop.name << "\" driver=" << nvidia_driver_version()
             << " cuda=" << drv / 1000 << "." << drv % 1000 / 10 << "\n";

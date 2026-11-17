@@ -4,9 +4,11 @@
 
 我要回答的问题是：手写 CUDA kernel 什么时候能赢过 cuBLAS / PyTorch，靠什么赢，输的时候又输在哪一层。
 
-我做的是十条优化版本梯：reduce、softmax、gemv、int8 quantize、Tensor Core GEMM、FA2 forward，LLM 前向的三个融合逐元素算子（fused_add_rmsnorm、RoPE、silu_and_mul），以及完整的 W8A8 linear 链路。每条梯都从 naive 一路改到打平或反超通用库，每一步的提速能测、能归因、能复现。
+我做的是十条优化版本梯：reduce、softmax、gemv、int8 quantize、Tensor Core GEMM、FA2 forward，LLM 前向的三个融合逐元素算子（fused_add_rmsnorm、RoPE、silu_and_mul），以及完整的 W8A8 linear 链路。每条梯都从 naive 起步，逐级对着同批次实测的官方库比：访存类算子在 HBM 区间与官方库持平、只在 L2 常驻区间领先；Tensor Core GEMM 到 cuBLAS 的 91.6%；FA2 只到同协议 Triton 版的 28%，负结果照报。每一步的提速能测、能归因、能复现。
 
 赢法只有三种：形状特化、贴合硬件的极简结构、kernel 融合。输的原因也不是玄学 —— 比如 wmma 的架构税，一样能落到具体机制上。逐项目拆解与跨项目规律见 [PORTFOLIO.md](PORTFOLIO.md)。
+
+**但这三条都是在 Ada 上量出来的。** 换到 Hopper 之后把同一份代码重编重跑，结果发现：有些结论迁移（epilogue 融合的收益、split-K 的拐点），有些直接翻转（同一个 smem padding 改动在 4090 上无效、在 H100 上值 2.6 倍），还有些只在 Ada 成立（与 CUB 的「贴平」）。**所以「什么时候该手写」这个问题，答案里必须带「在哪一代硬件上」这个定语。**
 
 ## 关于本仓
 
@@ -18,11 +20,12 @@
 ## 性能结果
 
 所有测量都在 RTX 4090 上做，没特别注明的都是 3 轮 mean±std。
+下面的「H100 跨代校准」是同一个问题的另一次测量——同一份代码、换一代卡，用来看哪些结论成立、哪些失效。
 
 | 算子 | 结果 | 证据 |
 |---|---|---|
 | Tensor Core GEMM | v6 分层模板做到 **140.5±0.2 TFLOPS = 真 cuBLAS 的 91.6%**（4096³ fp16 输入 / fp32 累加，5 轮）。比上一级 v5 高的 +4.9% 经 SASS 归因＝cp.async 拷贝循环展开的编译期副作用，分层模板本身残差 −1.3%（在噪声内）。再上一级 v4 是 133.1±0.97 = 85.6%（CUDA 13.2；12.8 下为 77.9%） | EXP-K11,`gemm/project-proof/data/derived_exp-k11_codegen_attribution_5rounds.csv` |
-| FA2 forward | **34.8±0.12 TFLOPS**（S=4096，D=128，causal+GQA，全部 shape 通过 2e-2 正确性 gate）；只有同协议 Triton 版的 28%（跨 harness，推断级）—— 这就是 wmma 架构税的定量测量 | EXP-K03，`flash-attn/project-proof/data/derived_fa2_proto_stability.csv` |
+| FA2 forward | **34.8±0.12 TFLOPS**（S=4096，D=128，causal+GQA，全部 shape 通过 2e-2 正确性 gate）；只有同协议 Triton 版的 28%（跨 harness，推断级）—— 这是 Ada 上 wmma 架构税的定量测量；换到 H100，官方 FA2 与本仓用同一条 MMA 指令仍大幅领先，差距主体变成实现质量（见下文 H100 一节） | EXP-K03，`flash-attn/project-proof/data/derived_fa2_proto_stability.csv` |
 | reduce | HBM-bound 区间（1.07 GB）v7 达到 HBM 理论峰值的 **94.5%**(953.1 GB/s)，与官方 CUB 在测量分辨率内**贴平**（v7 反快 0.1%，与轮间 std 同量级）；L2 常驻区间（67 MB）反过来 CUB 快 **12.1%**；端到端从 347.6 ms 降到 0.291 ms，约 1193x（4070 Laptop 口径，**该端到端最优在 Laptop 上是 v5，不是 v7** —— 「自写最优」随环境变，三个环境里分别是 v5 / v5 / v7） | EXP-K04，`records/data/exp_k04_reduce_hbmbound_calfix_3rounds.csv`、`records/data/exp_k04_cuda_reduce_calfix_3rounds.csv` |
 | softmax | 对齐形状 1024x1024 比 cuDNN 快 **6.7%**（0.007768 vs 0.008291 ms，3 轮）；非对齐的 1024x1500 反而被 cuDNN 快 9.9% —— 这是形状敏感性的代价。**这两个数字都只在工作集常驻 L2 的条件下取得**（1024x1024 fp32 = 8.4 MB，远小于 4090 的 72 MB L2；等效带宽 1080 GB/s 已超过 DRAM 峰值）。**放大到 HBM-bound 规模后领先完全消失** —— 8192x4096（268 MB）实测两者持平（3 轮，294.2 对 294.3 us，双双贴在 912 GB/s，即峰值的 90.5%）。手写的指令效率优势，只有在数据供给不成瓶颈时才兑现成时间 | EXP-K04，`records/data/exp_k04_softmax_3rounds.csv` |
 | gemv | v3 比真 `cublasSgemv` 快 **34.1%**（4096x2048 = 33.6 MB，3 轮；前一轮同协议为 37.8%，差异来自 cuBLAS 侧的轮间波动）。**这个幅度只在工作集常驻 L2 时成立** —— 33.6 MB 放得进 4090 的 72 MB L2，等效带宽 2634 GB/s 已是 DRAM 峰值的 2.6 倍；强制冷读后两者一起撞带宽墙（902 对 894 GB/s），差距收敛到 1.4% | EXP-K04、EXP-K09，`records/data/exp_k04_gemv_3rounds.csv` |
@@ -46,6 +49,200 @@
 
 图表全部由脚本从原始数据生成（matplotlib），跑 `python scripts/plot_readme_figures.py` 即可。
 
+## H100 跨代校准：同一份代码，换一代卡
+
+我要回答一个问题：**在 4090 上那些结论，到 H100 上还成立吗。**
+问这个不是为了多测一张卡，而是因为「手写 CUDA 什么时候值得写」这个判断，
+如果只在单代硬件上成立，那就不是方法，只是一个观察。
+
+我怎么证明：把 `gemm` 与 `flash-attn` 的编译目标从 sm_89 改成 sm_90 重编，
+**代码一行不改**，然后跑同一套 bench。再补一组第三方对照（DeepGEMM、
+cuDNN 派发的 attention、同机 cuBLAS）。全部 3 轮，原始数据带 provenance 落盘。
+因为代码逐字未改，差异只能归因到指令世代与硬件区间。
+
+边界在哪：**所有 H100 数字都是 `wmma` + `mma.sync` 口径，工具链是 CUDA 13.0.3 / sm_90。**
+手写侧一行 Hopper 的 `wgmma` 和 TMA 都没用（SASS 里 `WGMMA` 出现 0 次），
+所以这些数字不代表手写 CUDA 在 H100 上的上限，只代表同一份 wmma 世代代码换卡后的表现。
+
+| 问题 | Ada（RTX 4090） | H100 | 判定 |
+|---|---|---|---|
+| GEMM v6 绝对吞吐（TFLOPS） | 140.5 | **284.9** | 涨了一倍 |
+| v6 / cuBLAS | **91.6%** | **35.9%** | **差距扩大 55.7pp** |
+| 同一个 v4→v5 改动的增益 | +1.5%（在噪声内） | **+160.7%** | **方向反转** |
+| FA2 v4（TFLOPS） | 34.8 | **30.5** | **−12.3%（倒退）** |
+| fused-norm 的 L2 区间 | 常驻（64 MB < 72 MB） | **失效**（64 MB > 50 MB） | 预注册预测命中 |
+| rope / activation 的 L2 区间 | 常驻 | **保持**，但余量只剩 1.06–1.22 倍 | 预测命中 |
+| W8A8 vs bf16 cuBLAS | **2.167x** | **0.707x** | **本轮形状下不再领先** |
+| 手写 wgmma 版（v7） | — | **68.9** | **比 v6 慢 4.1 倍（负结果）** |
+| L2 容量（MB） | 72 | **50** | 更新的卡 cache 更小 |
+
+**最反直觉的一条：同一个改动，两代卡上的收益差两个数量级。**
+微内核从 `wmma` 换成 `mma.sync` + `ldmatrix`，Ada 上只涨 1.5%（在噪声内），H100 上涨 160.7%，
+tile、流水、写回全没动。但反汇编之后发现，这个跳变**不是**「换了指令」造成的 ——
+v4 与 v5 编出来的 `HMMA` / `LDSM` / `LDS` 条数逐项相同，
+真差别是共享内存多了 5120 B padding、`LDSM` 的地址出现非 2 的幂位移。
+所以它跟「打散 smem bank」一致，不是指令世代的功劳。
+这条保留了初稿的错误归因并写明更正过程（EXP-K13 §2）。
+
+**「手写变差了」是个误读——是 cuBLAS 换了赛道。**
+v6 的绝对值在 H100 上是涨的（140.5 → 284.9 TFLOPS），
+但 cuBLAS 涨了 4.2 倍。nsys 抓到了原因：cuBLAS 在 H100 上派发的是
+`nvjet_sm90_hsh_256x128_64x4_1x2_h_bz_coopA_NNT`——Hopper 专用内核族、tile 从 128×128 变成 256×128；
+在 4090 上则是 `ampere_fp16_s1688gemm_fp16_128x128_...`。**这不是推断，是 kernel 名。**
+同一次采集还发现：INT8 GEMM 在 H100 上仍走 `cutlass_80_tensorop_i16832gemm_s8_*`（sm_80 世代）——
+cuBLAS 给 fp16 做了代际升级，没给 int8 做。
+
+**但补上 wgmma 也不解决问题——四个实现排成一条阶梯，答案比「缺什么指令」复杂。**
+
+| 实现 | 编译目标 | 机制 | 4096³ TFLOPS | 相对 cuBLAS |
+|---|---|---|---:|---:|
+| v6 | `sm_90` | mma.sync + cp.async，tile 128×128 | 284.9 | 35.9% |
+| **v7（本仓 wgmma 版）** | **`sm_90a`** | **wgmma + cp.async，tile 64×64，无 TMA / 无 warp specialization** | **68.9** | **8.7%** |
+| CUTLASS example 48 | `sm_90a` | wgmma + TMA + warp-specialized | **423.6** | **53.4%** |
+| cuBLAS | H100 原生 | — | 794.1 | 100% |
+
+**拿到 wgmma 不等于拿到性能。** v7 与 CUTLASS example **同为 `sm_90a`、同发 `HGMMA`**，
+差 **6.1 倍**。而且这 6.1 倍可以拆成性质不同的两段——这是补了一个控制臂之后才看清的：
+
+| 差额 | 倍数 | 性质 |
+|---|---:|---|
+| v7 → v6_tile64（同 tile、换指令） | **2.24×** | **v7 的 wgmma 用法问题**（每条 wgmma 只用最小形状 m64n8k16） |
+| v6_tile64 → CUTLASS | **2.74×** | TMA / warp specialization 等机制差 |
+
+所以要「手写只有 cuBLAS 的 35.9%」这句话成立，**不能**归因于「没用 wgmma」——
+补上 wgmma 而周边不动，反而更慢（284.9 → 68.9）。**wgmma 是入场券，不是加速器。**
+
+（这条阶梯每一级都有独立证据：v7 正确性 64³/128³/512³/1024³ 全 PASS、
+SASS 实测 32 条 `HGMMA.64x8x16.F32`；v7 只用到 HBM 带宽的 64%
+——按 AI=32 折算上限是 107 TFLOPS，实测 68.9 只到 64%，所以排除带宽墙。
+控制臂是把 v6 的分层模板实例化 `CtaTile<64,64,32,2>`、其余逐字不动，
+得 154.4 TFLOPS。见 EXP-K13 §7）
+
+**而且「指令世代是台阶」这条结论本身有边界。** 姊妹仓 triton-kernels 的 FP8 per-block GEMM（Triton 实现）
+**已经在用 wgmma**（cubin 是 `sm_90a`、含 4 条 `QGMMA.64x128x32.F32.E4M3.E4M3`），
+却只有 **155.0–158.6 TFLOPS = DeepGEMM 的 1/8.7**。所以到了 FP8 + per-block 缩放这个场景，
+**双方都用上新一代指令之后，剩下的是纯实现竞争**——「指令世代」描述的是
+「有没有用上新一代指令」的价值，它对已用上的一方不再有区分度。
+
+同一次测量还留下第二个「H100 反而更慢」的实例：**这份 FP8 kernel 在 4090 上是 228.1 TFLOPS，
+到 H100 上降到 155**——与 cuBLAS fp16 涨 5.2 倍形成对照。（第一个实例是 FA2 的 −12.3%。）
+两条合起来是现象，不是巧合。
+
+**换了一代硬件，MoE 的 GEMM 占比没动——变的是它内部怎么分。**
+为了验证「grouped GEMM 是瓶颈」这条立项依据是否还成立，在 H100 上跑了真实的
+MoE serving（vLLM 0.29 + DeepSeek-V2-Lite bf16），用 nsys 做全链路分解。
+关键是负载要对齐：Ada 侧那条 56.4% 的测量条件是 **bs=32**，
+所以采了四档负载连成曲线，而不是只报一个点。
+
+| 峰值并发 | fused_moe | 稠密 GEMM | GEMM 合计 |
+|---:|---:|---:|---:|
+| 13 | 30.5% | 32.2% | 62.7% |
+| 29 | 47.4% | 24.1% | 71.5% |
+| **47** | **54.5%** | 20.2% | **74.7%** |
+| 饱和 | 57.6% | — | — |
+
+**在可比负载下（H100 峰值并发 47 对 Ada 的 bs=32）：54.5–57.6% ≈ Ada 的 56.4%，跨代基本不变。**
+变的是构成——Ada 上是 MoE 一个 56% 独大，H100 上是 MoE 54.5% + 稠密 GEMM 20.2% 两块，
+**GEMM 总量占比反而升到 74.7%**。
+
+这条否掉了「H100 让 MoE 不再是瓶颈」这个直觉。它顺带演示了一个测量陷阱：
+**低并发会伪装成性能提升**——首采在峰值并发 13 上得到 30.5%，看起来像占比腰斩，
+实际只是服务器没压满。所以占比这类数字必须带并发条件一起报。
+
+**FA2 在 H100 上是退步的，但差距的来源和最初的假设不一样。** 同一个 shape
+（S=4096, D=128, GQA 32:8, causal, fp16），四个实现放在**同一个进程、同一份输入、
+同一套计时**里排成阶梯：
+
+| 实现 | TFLOPS | 相对本仓 | 编译目标 | 实测指令 |
+|---|---:|---:|---|---|
+| **官方 FA3（Hopper 原生）** | **663.8** | **21.8x** | **`sm_90a`** | **`HGMMA.64x128x16`（420 条）** |
+| torch sdpa → cuDNN | 529.5 | 17.4x | — | 内核名含 `wgmma` |
+| 官方 flash-attn 2.8.4 | 295.5 | 9.7x | `sm_90` | `HMMA.16816.F32` |
+| 同 harness Triton | 213.6 | 7.0x | **`sm_90a`** | **`QGMMA`（wgmma）** |
+| 本仓 FA2 v4 | **30.5** | 1.0x | `sm_90` | `HMMA.16816.F32` |
+
+同 harness 的四臂在一个进程里跑完，所以这张表内部可比。
+（官方 FA 先在独立进程里测过，得 271.3 TFLOPS；同进程测得 306.0，**差 13%**。
+同进程值才是可比的，所以用 306.0。这条偏差本身也写进了已知缺口。）
+
+四点从这张表读出来的：
+
+- **官方 FA3 最快，连 cuDNN 都被它超过 25%**（663.8 vs 529.5）。
+  而 **FA2 → FA3 这一代本身就值 2.25 倍**——光把 FA 从 `sm_90`(HMMA)
+  换到 `sm_90a`(wgmma) 就有这么多。**本仓 fa2_v4 只有 FA3 的 4.6%。**
+
+
+- **官方 FA2 用的也是 `HMMA.16816.F32`，和我的手写版同一条指令。**
+  两者差 **10 倍**，差的不是指令，是实现质量。所以「拿不到 wgmma 所以慢」
+  这个解释站不住——官方 FA2 也没拿到，照样快 10 倍。
+- **而且用 `HMMA` 的官方 FA2 比用 `QGMMA` 的 Triton 还快**（306.0 vs 223.7）。
+  **wgmma 不是充分条件**：拿到新指令不等于拿到性能。
+- **wgmma 需要 `sm_90a`，而本仓 FA2 与官方 FA2 都只编了 `sm_90`。**
+  这条最可操作：「89 改 90」这一步是必要的，但对吃到 Hopper 原生指令
+  **不充分**。它也界定了「换一个 CMake 变量」这个方法的天花板——
+  只能测出**硬件区间**差异，测不到**指令世代**。
+
+**那 −12.3% 的退步，也不是恒定的「架构税」。** 两侧本来就有完整的 S 扫描，
+合起来看比值是 **0.789 → 0.781 → 0.849 → 0.877**（S=512→4096），
+**随 S 单调收敛**。如果是恒定架构税，比值应该不动。
+所以缺口 = 小 S 的固定开销 + 一个残余缺口。而且 H100 的**绝对时延比 4090 更慢**
+（4.505 vs 3.949 ms @ S=4096）。
+
+残余缺口更像是什么？SASS 给了线索：FA2 里 `FFMA = 307` 远多于 `HMMA = 64`，
+`MUFU = 97`——**这个 kernel 主要靠 CUDA core 的 exp/max/累加，不是 Tensor Core**。
+而两卡的标量算力：
+
+| | SM | FP32 lanes/SM | SM 时钟 | FP32 峰值 |
+|---|---:|---:|---:|---:|
+| RTX 4090 | 128 | 128 | ~2.52 GHz（规格值） | **82.6 TFLOPS** |
+| H100 SXM | 132 | 128 | 1.98 GHz（本机实测） | **66.9 TFLOPS** |
+
+**H100 的 FP32 只有 4090 的 0.81 倍**（时钟 1.98 vs 2.52 GHz，SM 只多 4 个），
+而实测收敛值 0.877 与它同量级。所以更可能的情况是：**FA2 是标量密集型算子，
+在 H100 上换了瓶颈类型**，而不是「Hopper 对 wmma 不友好」。
+（这条标**推断级**——没有计数器，排不掉 smem 供给与 occupancy；
+而且 0.877 高于 0.81，说明它也不是纯标量瓶颈。边界是这一族 shape。）
+
+所以「手写 FA2 差」这件事拆开是两句：**对官方 FA2 差的那 10 倍在实现质量；
+对 cuDNN 差的那 1.8 倍在指令世代。** 前者更值得改，而且不用换硬件。
+
+（这条阶梯有两个副产品都值得记。一是官方 `flash_attn_func` 要求 `(B, S, H, D)` 布局，
+而本仓与 sdpa 用 `(B, H, S, D)`——第一次跑时传错，得出一个
+**1443 TFLOPS 的超峰值假数**，靠「超峰值即先怀疑自己」+ 与 sdpa 对拍定位出来。
+二是第一次抓 kernel 名时把预热 GEMM 和 sdpa 对拍一起录进去了，
+汇总里 94.4% 是 cuBLAS 的 `nvjet`——那是污染，不是 FA 用的。
+原始记录留档在本机，未随本仓公开。）
+
+**L2 那条线没消失，是被压到了临界点。** H100 的 L2 是 50 MB，比 4090 的 72 MB 小。
+fused-norm 的 64 MB 工作集因此从「常驻」变成「落 HBM」（等效带宽从峰值的 364% 掉到 83.1%）；
+rope（25 MB）与 activation（19 MB）仍然常驻，但余量从 2.5–3.4 倍压到 1.06–1.22 倍。
+换句话说：**再大一点的 shape 就会跨过去。** 这条判据跨代成立，但分界线的位置随卡移动，
+所以凡引用「L2 区间」结论都必须带是哪张卡。
+
+**一条被证伪的假设，留在记录里。** 原以为 `-arch=sm_89` 编出来的 cubin 到 H100 上
+要靠驱动 JIT、会慢一点。测下来没差——原生 sm_90 与 sm_89 两组在 HBM 档都贴 89.2% 峰值、
+在 T=2048 档差异全在轮间噪声内。原因不复杂：fused-norm 是带宽受限的，数据供给是瓶颈，
+指令层面怎么编都一样。这条边界很有用：**换 arch 只对 compute-bound 算子有意义**，
+同批数据里 GEMM v5 换 sm_90 涨了 160.7%。
+
+数字出处：EXP-K13；
+SASS 逐指令统计与 nsys 的 kernel 名对照留档在本机，未随本仓公开。
+
+## 这些 kernel 接进模型之后
+
+算子级快多少，和端到端快多少，是两笔账。本仓的融合逐元素三件套与 W8A8 链路，已在 [llm-engine](https://github.com/lyell0710/llm-engine) 上接过端到端验证——那是一个 config 驱动的端到端推理实验台（llama / qwen2 / qwen3）。
+
+| 接入内容 | 模型 | 端到端结果 | 出处 |
+|---|---|---|---|
+| fused_add_rmsnorm / RoPE / silu_and_mul（本仓 EXP-K05） | Qwen3-0.6B | decode 吞吐 **+44.1%**（31.15 → 44.88 tok/s）、TTFT **−28.4%**、TPOT **−30.6%**；贪心 128 token 与基线逐个一致 | llm-engine#EXP-D23 |
+| W8A8 全链路（本仓 EXP-K06） | Qwen3-8B | 线性层权重 **13891.5 → 8762.7 MB（−36.9%）**、prefill TTFT **−14.8%**；再叠上融合算子，decode 吞吐 **+18.6%**（24.2 → 28.7 tok/s） | llm-engine#EXP-D24 |
+
+**算子的倍数会被稀释成百分比。** 三个融合算子在本仓的算子级 bench 上相对 PyTorch eager 是 1.7–5.2 倍（EXP-K05），端到端只兑现成 TTFT −28.4% / TPOT −30.6%。倍数缩水的幅度本身是结论：它说明在 0.6B 这个尺度上，逐元素算子占前向时间的约三成，剩下七成由 GEMM 一类的算子占着。
+
+**同一个 kernel 在两个阶段可以方向相反。** W8A8 在 prefill 上是 −14.8%（变快）、在 decode 上是 +10.7%（变慢）。这不是矛盾：prefill 的 GEMM 由算力主导，int8 赢在 Tensor Core 吞吐；decode 的 GEMV 由带宽主导，int8 赢在权重字节减半。而 kernel 级两个阶段都是正的（2.16x 与 1.97x，EXP-K06）——**所以 decode 的净亏必然来自 kernel 之外**，实测归因是主机侧开销占 61%（llm-engine#EXP-D24 §7）。
+
+**这三条合起来说明一件事：一个算子在 kernel bench 上快，不等于它在系统里快。** 本仓负责证明前者，`llm-engine` 负责测后者，两边的数字都带指明适用区间的定语。
+
 ## 关键发现
 
 **布局对齐比任何一级 kernel 优化都值钱。** 在 W8A8 链路上，同一份 int8 权重只是多做了一次 `.contiguous()`，INT8 GEMM 就从 2.74x bf16 掉到 0.756x，整条链路从 2.167x 变成 0.726x —— 3.6 倍的差距里没有任何计算改动，全部来自 stride。原因是 INT8 Tensor Core 要求 B 矩阵列主序，而 `F.linear` 里的 `w.t()` 天然就是列主序，正确布局本来免费。所以这条要和「赢的三种形态」并列：不改一行计算，只让数据以硬件想要的方式到达。（EXP-K06《W8A8 linear 完整链路》，`w8a8/project-proof/data/derived_w8a8_vec-after_stability.csv`）
@@ -56,9 +253,9 @@
 
 **字节账要在 HBM 层面记，不能照指令数记。** fused_add_rmsnorm 在 HBM 区间，按指令计数预测「寄存器缓存能消掉第二遍重读」应该有 +25%，实测是 0%。性能计数器直接给出了原因：DRAM 读扇区恒为 **2.000×S** 的算法下界（两个输入张量各读一遍，实测 2.001×S），第二遍重读一个扇区都没落到显存；L1 命中率 **33.19%**，L2 读命中率只有 **0.20%** —— **接住它的是 L1，不是 L2**（EXP-K09《向量化修复后的扇区账复采》§5.1）。也就是说，被优化掉的是一次 L1 命中，而不是一次显存访问。静态字节账会高估可优化空间，根源就是它把「发出一次 load 指令」当成了「搬一次显存」。这条结论只限 HBM 区间；L2 常驻区间带宽有余，同一个改动的收益是另一回事。
 
-**性能台阶来自指令世代，不是访存微调。** GEMM 版本梯上，smem tile 化（v0 到 v1）只带来 +25%，换成 Tensor Core 指令（v1 到 v2，wmma）一步就是 13.8x。也就是说，compute-bound 算子里访存微调只是坡，指令世代才是台阶；反过来说，memory-bound 的 reduce / gemv 里指令层面的微调收益趋近于 0。所以要先判断算子是 memory-bound 还是 compute-bound，再选优化手段 —— 优化的方向和 bound 不匹配，就没有回报。
+**性能台阶来自指令世代，不是访存微调。** GEMM 版本梯上，smem tile 化（v0 到 v1）只带来 +25%，换成 Tensor Core 指令（v1 到 v2，wmma）一步就是 13.8x。也就是说，compute-bound 算子里访存微调只是坡，指令世代才是台阶；反过来说，memory-bound 的 reduce / gemv 里指令层面的微调收益趋近于 0。所以要先判断算子是 memory-bound 还是 compute-bound，再选优化手段 —— 优化的方向和 bound 不匹配，就没有回报。（**这条在 H100 上量出了作用域**：fp16 GEMM 上「换指令世代」值 +17.4pp——从 v6 的 cuBLAS 35.9% 到 CUTLASS 的 53.4%；但 FP8 + per-block 缩放场景里双方都已用上 `wgmma`，指令层不再有区分度。见下文「H100 跨代校准」。）
 
-**wmma 的架构税：同一套工具箱，GEMM 够到 85.6%（CUDA 13.2；12.8 下为 77.9%），FA2 只够到 28%。** wmma accumulator fragment 从 lane 到元素的映射是编译器私有的，FA2 的行级 softmax(max/exp/rescale)没法直接在 fragment 上做——QK^T 结果必须 `store_matrix_sync` 落回 shared memory，再由标量段逐行重读，另外每个 tile 还有 5 次 `__syncthreads` 的相位链。测量显示，把 K/V 访存全部预取重叠后也只有 +7.1%，说明瓶颈在这条相位链而不是访存。所以越依赖「融合免搬运」的算子，越需要 mma 级的寄存器控制 —— 这正是官方 FA2 选 CUTLASS/mma 而不是 wmma 的定量理由。
+**wmma 的架构税（Ada 口径）：同一套工具箱，GEMM 够到 85.6%（CUDA 13.2；12.8 下为 77.9%），FA2 只够到 28%。** wmma accumulator fragment 从 lane 到元素的映射是编译器私有的，FA2 的行级 softmax(max/exp/rescale)没法直接在 fragment 上做——QK^T 结果必须 `store_matrix_sync` 落回 shared memory，再由标量段逐行重读，另外每个 tile 还有 5 次 `__syncthreads` 的相位链。测量显示，把 K/V 访存全部预取重叠后也只有 +7.1%，说明瓶颈在这条相位链而不是访存。所以越依赖「融合免搬运」的算子，越需要 mma 级的寄存器控制 —— 这正是官方 FA2 选 CUTLASS/mma 而不是 wmma 的定量理由。（**这条只在 Ada 上成立**：到了 H100 上，官方 FA2 与本仓手写版用的是同一条 `HMMA` 指令，差距变成 10 倍实现质量；且 −12% 的退步随 S 收敛、不是恒定架构税。见下文「H100 跨代校准」。）
 
 **理论 occupancy 33% 是全梯最低，却跑得最快。** gemm v4 每线程 92 寄存器、256 线程，加上 32KB smem，每个 SM 只驻 2 个 block；但 4x2=8 个 accumulator fragment 常驻寄存器，一次 load 参与多次 `mma_sync`，Tensor Core 的吞吐是靠 fragment 级 ILP 和 smem 复用喂满的，不靠线程数遮蔽延迟。occupancy 是手段，不是目标。
 
@@ -159,6 +356,7 @@ bash scripts/run_ncu_all.sh
 ## 实验记录摘要
 
 
+
 每个实验的结论摘要如下（完整实验记录与推导讲义未随本仓公开；下表中的 `records/data/*.csv` 为原始数据）：
 
 | 记录 | 结论 |
@@ -175,6 +373,7 @@ bash scripts/run_ncu_all.sh
 | EXP-K10 gemm/fa2 v5 = mma PTX + ldmatrix + smem padding | 用 `mma.sync.m16n8k16` PTX 加 `ldmatrix` 重写 gemm 与 FA2 的 v4 微内核，并消掉 smem bank conflict：两者正确性全 PASS，性能都与 v4 持平（gemm 135.1±2.08 对 132.8±0.49 TFLOPS，差值只有 1.1 倍合并 std；FA2 35.0 对 34.8 TFLOPS）。「smem swizzle 能消除这个瓶颈」这条推断，于是在两个算子上同时被证伪 —— 冲突波前占比高，不等于它就是性能瓶颈。 |
 | EXP-K11 v6 分层模板 GEMM：四层 policy + epilogue 融合 + split-K | 4096³ 做到真 cuBLAS 的 **91.6%**（5 轮，v5 是 87.2%）；+4.9% 经 SASS 归因是 **cp.async 拷贝循环展开的 codegen 副作用**（模板本身残差 −1.3%，在噪声内）；bias+SiLU 融合省 **48.8%**；tall-K split-K **1.76×**（拐点在 split=4） |
 | EXP-K12 CUDA 手写 FA2 backward（简化版）：重算而非存储 | 三梯度 **5/5** 过 gate（含 GQA 4:1/2:1、S 非整除，max_abs ≤9.9e-3）；**闭环了 forward-only 的边界**；CUDA-core 是 v0 级，每 FLOP 效率是 forward v0 的 **51%**（归因：每一对 (i,j) 要做 2 次蝶形归约，而 forward 只做 1 次） |
+| EXP-K13 Hopper 跨代校准：Ada→Hopper 的结论迁移 | 同一份代码只改编译目标（`sm_89`→`sm_90`）重编重跑，量出**三个跨代翻转**：同一 smem padding 改动在 Ada 上无效、在 H100 上 **+160.7%**；reduce 与 CUB 在 Ada 贴平、在 H100 上 CUB 反超 **2.6%**；fused-norm 的 L2 区间失效（H100 的 L2 反而更小，50 MB vs 72 MB）。attention 五臂阶梯：官方 **FA3 663.8** > cuDNN 529.5 > FA2 295.5 > Triton 213.6 > 本仓 **30.5**（= FA3 的 4.6%）。**wgmma 三级门槛**：改编译目标无效（`90→90a` 性能不变）→ 改代码变慢（v7 慢 4.1×）→ 大 N 才起飞（CUTLASS 423.6）。**边界**：全部数字是 `wmma`/`mma.sync` 口径、CUDA 13.0.3、单卡单主机；计数器不可用，机制解释除三处实测外均标推断级。 |
 
 ## 测量方法
 
@@ -188,5 +387,5 @@ bash scripts/run_ncu_all.sh
 ## 相关项目
 
 - [vllmExperience](https://github.com/lyell0710/vllmExperience)— vLLM 推理服务实验的证据仓（2x4090）
-- [llm-engine](https://github.com/lyell0710/llm-engine)— 手写的 Llama2 推理引擎
+- [llm-engine](https://github.com/lyell0710/llm-engine)— 端到端推理实验台（llama / qwen2 / qwen3），本仓融合算子与 W8A8 链路的接入方
 - [triton-kernels](https://github.com/lyell0710/triton-kernels)— Triton 版 GEMM / FA2，本仓「跨 harness 对照」数字的口径出处

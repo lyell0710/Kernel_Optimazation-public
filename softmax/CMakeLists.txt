@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.18)
 project(cuda_softmax LANGUAGES CXX CUDA)
+set(CMAKE_CUDA_ARCHITECTURES 90)   # 显式指定:不设则 CMake 默认给 sm_75(实测),在 Hopper 上只能靠驱动 JIT
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CUDA_STANDARD 17)

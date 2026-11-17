@@ -127,7 +127,9 @@ int main() {
         char ts[32]; time_t t = time(nullptr);
         strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%SZ", gmtime(&t));
         const char* sha = std::getenv("GIT_SHA");
-        csv << "# provenance: env=4090-container sha=" << (sha ? sha : "unknown")
+        const char* envl = std::getenv("BENCH_ENV");   // 换机时覆盖,默认保持原标签
+        csv << "# provenance: env=" << (envl ? envl : "4090-container")
+            << " sha=" << (sha ? sha : "unknown")
             << " cmd=\"fa2_bench\" date=" << ts << " gpu=\"" << prop.name
             << "\" driver=" << nvidia_driver_version()
             << " cuda=" << drv / 1000 << "." << drv % 1000 / 10 << "\n";
