@@ -1,11 +1,11 @@
 <div align="center">
 
-# Kernel Optimization
+# cuda-kernels
 
 **Hopper `sm_90a` WGMMA + 2D TMA GEMM (`v8a → v8e`) & 3-Gen Variable-Length MoE Grouped GEMM (`v1 → v3`)**
 
-[![CI](https://github.com/lyell0710/Kernel_Optimazation-public/actions/workflows/ci.yml/badge.svg)](https://github.com/lyell0710/Kernel_Optimazation-public/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v1.0.0-0969DA)](https://github.com/lyell0710/Kernel_Optimazation-public/releases/tag/v1.0.0)
+[![CI](https://github.com/lyell0710/cuda-kernels/actions/workflows/ci.yml/badge.svg)](https://github.com/lyell0710/cuda-kernels/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/Release-v1.0.0-0969DA)](https://github.com/lyell0710/cuda-kernels/releases/tag/v1.0.0)
 ![CUDA](https://img.shields.io/badge/CUDA-12.8%20%7C%2013.2-76B900?logo=nvidia&logoColor=white)
 ![Arch](https://img.shields.io/badge/Arch-sm__80%20%7C%20sm__89%20%7C%20sm__90a-0B5FFF)
 ![License](https://img.shields.io/badge/License-Apache--2.0-blue)

@@ -18,7 +18,7 @@ constexpr int32_t kTopK       = 4;
 constexpr int32_t kHiddenK    = 2048;
 constexpr int32_t kOutN       = 1408;
 
-// Shared baseline tile geometry (matches Kernel_Optimazation v6 CtaTile<64,64,32,2>)
+// Shared baseline tile geometry (matches cuda-kernels v6 CtaTile<64,64,32,2>)
 constexpr int32_t kBlockM     = 64;
 constexpr int32_t kBlockN     = 64;
 constexpr int32_t kBlockK     = 32;
