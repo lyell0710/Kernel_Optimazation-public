@@ -1,0 +1,430 @@
+// nvcc -std=c++17 -O3 -gencode arch=compute_90a,code=sm_90a gemm_v8b_tma_ws.cu -lcuda -lcublas -o v8b
+// Define HOPPER_V8B_NO_MAIN to embed the launcher in a separate harness.
+#include "hopper_v8_contract.h"
+#include <cuda.h>
+#include <cuda_runtime.h>
+#include <cuda_fp16.h>
+#include <cublas_v2.h>
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <numeric>
+#include <random>
+#include <vector>
+
+namespace hopper_v8 {
+namespace v8b {
+constexpr int BM = 128, BN = 128, BK = 64, Stages = 4;
+constexpr int WG = kWarpgroupThreads, Threads = 3 * WG;
+constexpr int ABytes = BM * BK * sizeof(half);
+constexpr int StageBytes = ABytes + BN * BK * sizeof(half);
+constexpr int BarrierBase = Stages * StageBytes;
+constexpr int SharedBytes = BarrierBase + 2 * Stages * sizeof(uint64_t);
+static_assert(StageBytes % kSmemSwizzleAlignBytes == 0 && ABytes % 1024 == 0);
+static_assert(SharedBytes < (1 << 18) && WG * (40 + 2 * 232) <= 65536);
+
+// 1. 问题：两个消费者共享 B，如何只搬一次并保证异步代理可见？
+// vs v8a / vs CUTLASS ex48 (53.4%): 用硬件二维搬运替代线程分摊地址计算，显式表达流水线所有权。
+// 2. 机制：full 等待一个到达和两块数据，empty 收齐两个计算组的全部线程。
+// 3. 边界：初始 phase 为 0，首轮直接占用空槽，跨 CTA 内的输出块连续计算代次。
+__device__ __forceinline__ void init_barrier(unsigned addr, unsigned arrivals) {
+    // mbarrier.init 初始化 CTA 共享内存中的 64 位计数器与相位。
+    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" :: "r"(addr), "r"(arrivals) : "memory");
+}
+
+__device__ __forceinline__ void wait_phase(unsigned addr, unsigned parity) {
+    // try_wait.parity 在指定相位完成时置谓词，selp 把谓词转成轮询结果，超时重试。
+    unsigned done;
+    do {
+        asm volatile("{ .reg .pred p; mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2; "
+                     "selp.u32 %0, 1, 0, p; }" : "=r"(done) : "r"(addr), "r"(parity) : "memory");
+    } while (!done);
+}
+
+__device__ __forceinline__ void load_box(unsigned dst, const CUtensorMap* map,
+                                         int k, int row, unsigned full) {
+    // bulk.tensor.2d 以元素坐标 (K,行) 读取全局张量，按 map 重排，完成时扣减 full 的字节数。
+    asm volatile("cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes "
+                 "[%0], [%1, {%2, %3}], [%4];" :: "r"(dst), "l"(map), "r"(k), "r"(row), "r"(full) : "memory");
+}
+
+__device__ __forceinline__ void release_slot(unsigned empty) {
+    // arrive 以 release 语义归还本线程的读取权，最后一次到达翻转相位。
+    asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];" :: "r"(empty) : "memory");
+}
+
+// 1. 问题：每组负责 64 行，每线程持有 64 个 FP32 累加器。
+// vs v8a / vs CUTLASS ex48 (53.4%): 保留宽 N 指令，显式保留一个在途组以重叠相邻 K 块。
+// 2. 机制：K 连续的两个 SS 操作数均使用 128B swizzle，8 行跨 1024B。
+// 3. 边界：每次从字节地址重建描述符，K 子块偏移只作用于首行，硬件执行行 XOR。
+__device__ __forceinline__ void mma(float (&d)[64], unsigned a, unsigned b) {
+    const uint64_t da = encode_gmma_desc(a, kAlignBytes, kSmemSwizzleAlignBytes, GmmaSwizzle::k128B);
+    const uint64_t db = encode_gmma_desc(b, kAlignBytes, kSmemSwizzleAlignBytes, GmmaSwizzle::k128B);
+    // setp 创建恒真累加谓词。mma_async 在四个 warp 上异步执行 D += A * B^T，
+    // 两个输入缩放均为 +1，两个转置位均为 0（K-major）。
+    asm volatile("{ .reg .pred accumulate; setp.ne.b32 accumulate, 1, 0; "
+                 "wgmma.mma_async.sync.aligned.m64n128k16.f32.f16.f16 {"
+                 "%0,%1,%2,%3,%4,%5,%6,%7,"
+                 "%8,%9,%10,%11,%12,%13,%14,%15,"
+                 "%16,%17,%18,%19,%20,%21,%22,%23,"
+                 "%24,%25,%26,%27,%28,%29,%30,%31,"
+                 "%32,%33,%34,%35,%36,%37,%38,%39,"
+                 "%40,%41,%42,%43,%44,%45,%46,%47,"
+                 "%48,%49,%50,%51,%52,%53,%54,%55,"
+                 "%56,%57,%58,%59,%60,%61,%62,%63"
+                 "}, %64, %65, accumulate, 1, 1, 0, 0; }"
+               : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]), "+f"(d[4]), "+f"(d[5]), "+f"(d[6]), "+f"(d[7]),
+                 "+f"(d[8]), "+f"(d[9]), "+f"(d[10]), "+f"(d[11]), "+f"(d[12]), "+f"(d[13]), "+f"(d[14]), "+f"(d[15]),
+                 "+f"(d[16]), "+f"(d[17]), "+f"(d[18]), "+f"(d[19]), "+f"(d[20]), "+f"(d[21]), "+f"(d[22]), "+f"(d[23]),
+                 "+f"(d[24]), "+f"(d[25]), "+f"(d[26]), "+f"(d[27]), "+f"(d[28]), "+f"(d[29]), "+f"(d[30]), "+f"(d[31]),
+                 "+f"(d[32]), "+f"(d[33]), "+f"(d[34]), "+f"(d[35]), "+f"(d[36]), "+f"(d[37]), "+f"(d[38]), "+f"(d[39]),
+                 "+f"(d[40]), "+f"(d[41]), "+f"(d[42]), "+f"(d[43]), "+f"(d[44]), "+f"(d[45]), "+f"(d[46]), "+f"(d[47]),
+                 "+f"(d[48]), "+f"(d[49]), "+f"(d[50]), "+f"(d[51]), "+f"(d[52]), "+f"(d[53]), "+f"(d[54]), "+f"(d[55]),
+                 "+f"(d[56]), "+f"(d[57]), "+f"(d[58]), "+f"(d[59]), "+f"(d[60]), "+f"(d[61]), "+f"(d[62]), "+f"(d[63])
+               : "l"(da), "l"(db) : "memory");
+}
+
+__device__ __forceinline__ void store_tile(half* out, int n, int lane, const float (&d)[64]) {
+    const auto coord = decode_wgmma_m64_acc_coord(lane);
+    #pragma unroll
+    for (int chunk = 0; chunk < BN / 8; ++chunk) {
+        const int col = chunk * 8 + coord.col_pair;
+        const int reg = 4 * chunk;
+        *reinterpret_cast<half2*>(out + size_t(coord.m0) * n + col) = __floats2half2_rn(d[reg], d[reg+1]);
+        *reinterpret_cast<half2*>(out + size_t(coord.m1) * n + col) = __floats2half2_rn(d[reg+2], d[reg+3]);
+    }
+}
+
+// 1. 问题：常驻 CTA 跨输出块复用环，生产者可能提前进入下一块。
+// vs v8a / vs CUTLASS ex48 (53.4%): 用 1 个搬运组和 2 个计算组显式分配寄存器与 SM 工作量。
+// 2. 机制：按 SM 数限制网格，三个组独立推进相同的 grid-stride 序列。
+// 3. 边界：只有初始化需要 12 个 warp 会合，稳态仅用槽位屏障，尾块排空后写回。
+__global__ __launch_bounds__(Threads, 1) void kernel(
+        const __grid_constant__ CUtensorMap map_a, const __grid_constant__ CUtensorMap map_b,
+        half* __restrict__ out, int n, int k, int tiles) {
+    extern __shared__ __align__(1024) unsigned char storage[];
+    const unsigned base = static_cast<unsigned>(__cvta_generic_to_shared(storage));
+    const unsigned full = base + BarrierBase;
+    const unsigned empty = full + Stages * 8;
+    const int tid = threadIdx.x;
+    const int group = tid / WG;
+    if (group == 0) {
+        // dec 将每线程寄存器上限降到 40，释放到 CTA 寄存器池。
+        asm volatile("setmaxnreg.dec.sync.aligned.u32 40;" ::: "memory");
+        if (tid < Stages) {
+            init_barrier(full + tid * 8, 1);
+            init_barrier(empty + tid * 8, 2 * WG);
+            // proxy fence 将普通代理初始化结果发布给 TMA 异步代理。
+            asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+        }
+    } else {
+        // inc 从同一 CTA 池取得每线程 232 个寄存器的配额。
+        asm volatile("setmaxnreg.inc.sync.aligned.u32 232;" ::: "memory");
+    }
+    __syncthreads();
+    if (group == 0 && tid >= 32) return;
+    const int columns = n / BN;
+    const int steps = k / BK;
+    uint64_t sequence = 0;
+    if (group == 0) {
+        unsigned elected;
+        // elect.sync 在完整 warp 中选出唯一发射者，selp 将谓词转成整数。
+        asm volatile("{ .reg .pred p; elect.sync _|p, 0xffffffff; selp.u32 %0, 1, 0, p; }"
+                     : "=r"(elected));
+        if (!elected) return;
+        for (int tile = blockIdx.x; tile < tiles; tile += gridDim.x) {
+            const int row = tile / columns * BM;
+            const int col = tile % columns * BN;
+            for (int step = 0; step < steps; ++step, ++sequence) {
+                const unsigned slot = sequence % Stages;
+                const unsigned phase = (sequence / Stages) & 1;
+                if (sequence >= Stages) wait_phase(empty + slot * 8, phase ^ 1);
+                const unsigned ready = full + slot * 8;
+                const unsigned dst = base + slot * StageBytes;
+                // arrive.expect_tx 原子登记两次 TMA 的总字节数并完成唯一生产者到达。
+                asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;"
+                             :: "r"(ready), "r"(StageBytes) : "memory");
+                load_box(dst, &map_a, step * BK, row, ready);
+                load_box(dst + ABytes, &map_b, step * BK, col, ready);
+            }
+        }
+        return;
+    }
+    const int row_offset = (group - 1) * 64;
+    for (int tile = blockIdx.x; tile < tiles; tile += gridDim.x) {
+        float d[64] = {};
+        #pragma unroll
+        for (int i = 0; i < 64; ++i) asm volatile("" : "+f"(d[i]));
+        // fence 排序普通寄存器清零与后续异步累加。
+        asm volatile("wgmma.fence.sync.aligned;" ::: "memory");
+        for (int step = 0; step < steps; ++step, ++sequence) {
+            const unsigned slot = sequence % Stages;
+            wait_phase(full + slot * 8, (sequence / Stages) & 1);
+            const unsigned src = base + slot * StageBytes;
+            #pragma unroll
+            for (int kk = 0; kk < BK; kk += 16) {
+                mma(d, src + (row_offset * BK + kk) * 2, src + ABytes + kk * 2);
+            }
+            // commit_group 把四次 K16 组成一组，wait_group 1 保证前一组已读完共享内存。
+            asm volatile("wgmma.commit_group.sync.aligned;\n\t"
+                         "wgmma.wait_group.sync.aligned 1;" ::: "memory");
+            if (step) release_slot(empty + ((sequence - 1) % Stages) * 8);
+        }
+        // wait_group 0 排空最后一组，允许普通指令读取 FP32 结果。
+        asm volatile("wgmma.wait_group.sync.aligned 0;" ::: "memory");
+        #pragma unroll
+        for (int i = 0; i < 64; ++i) asm volatile("" : "+f"(d[i]));
+        release_slot(empty + ((sequence - 1) % Stages) * 8);
+        const int row = tile / columns * BM + row_offset;
+        store_tile(out + size_t(row) * n + tile % columns * BN, n, tid % WG, d);
+    }
+}
+
+inline void check(cudaError_t status) {
+    if (status != cudaSuccess) {
+        std::fprintf(stderr, "CUDA %s\n", cudaGetErrorString(status));
+        std::exit(EXIT_FAILURE);
+    }
+}
+inline void check(cublasStatus_t status) {
+    if (status != CUBLAS_STATUS_SUCCESS) {
+        std::fprintf(stderr, "cuBLAS status %d\n", int(status));
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+CUtensorMap encode_map(const half* ptr, int rows, int k, int box_rows) {
+    CUtensorMap map{};
+    const cuuint64_t dims[] = {cuuint64_t(k), cuuint64_t(rows)};
+    const cuuint64_t stride[] = {cuuint64_t(k) * sizeof(half)};
+    const cuuint32_t box[] = {BK, cuuint32_t(box_rows)};
+    const cuuint32_t steps[] = {1, 1};
+    CUresult status = cuTensorMapEncodeTiled(&map, CU_TENSOR_MAP_DATA_TYPE_FLOAT16, 2,
+        const_cast<half*>(ptr), dims, stride, box, steps, CU_TENSOR_MAP_INTERLEAVE_NONE,
+        CU_TENSOR_MAP_SWIZZLE_128B, CU_TENSOR_MAP_L2_PROMOTION_NONE, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
+    if (status != CUDA_SUCCESS) {
+        std::fprintf(stderr, "cuTensorMapEncodeTiled status %d\n", int(status));
+        std::exit(kExitTmaEncodeFailed);
+    }
+    return map;
+}
+
+// 在计时区外构建，生命周期内固定设备、形状和输入地址。只接受完整 tile。
+struct Plan {
+    CUtensorMap a, b;
+    int n, k, tiles, blocks;
+    Plan(const half* lhs, const half* rhs, int m, int width, int depth) : n(width), k(depth) {
+        if (!lhs || !rhs || (uintptr_t(lhs) | uintptr_t(rhs)) % kAlignBytes ||
+            m <= 0 || n <= 0 || k <= 0 || m % BM || n % BN || k % BK ||
+            int64_t(m / BM) * (n / BN) > INT32_MAX - 65536) std::exit(kExitInvalidArgs);
+        int device;
+        cudaDeviceProp prop{};
+        check(cudaGetDevice(&device));
+        check(cudaGetDeviceProperties(&prop, device));
+        if (prop.major != 9 || prop.minor != 0 || prop.sharedMemPerBlockOptin < SharedBytes)
+            std::exit(kExitArchUnsupported);
+        check(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, SharedBytes));
+        a = encode_map(lhs, m, k, BM);
+        b = encode_map(rhs, n, k, BN);
+        tiles = (m / BM) * (n / BN);
+        blocks = std::min(tiles, prop.multiProcessorCount);
+    }
+    void launch(half* out, cudaStream_t stream) const {
+        if (!out || uintptr_t(out) % kAlignBytes) std::exit(kExitInvalidArgs);
+        kernel<<<blocks, Threads, SharedBytes, stream>>>(a, b, out, n, k, tiles);
+        check(cudaGetLastError());
+    }
+};
+
+#ifndef HOPPER_V8B_NO_MAIN
+struct Buffer {
+    static constexpr size_t guard = 4096;
+    half* data;
+    size_t count;
+    explicit Buffer(size_t elements) : count(elements) {
+        half* raw;
+        check(cudaMalloc(&raw, (count + 2 * guard) * sizeof(half)));
+        check(cudaMemset(raw, 0xff, (count + 2 * guard) * sizeof(half)));
+        data = raw + guard;
+    }
+    ~Buffer() { check(cudaFree(data - guard)); }
+    Buffer(const Buffer&) = delete;
+    Buffer& operator=(const Buffer&) = delete;
+    bool intact() const {
+        unsigned short edge[guard];
+        for (auto ptr : {data - guard, data + count}) {
+            check(cudaMemcpy(edge, ptr, sizeof(edge), cudaMemcpyDeviceToHost));
+            for (auto word : edge) if (word != 0xffff) return false;
+        }
+        return true;
+    }
+};
+
+struct Errors {
+    double rel = 0, row = 0, peak = 0;
+    bool pass() const {
+        return rel <= kMaxFullRelL2 && row <= kMaxRowRelL2 && peak <= kMaxAbsOverRefMax;
+    }
+};
+
+Errors compare(const Buffer& got, const Buffer& ref, int n) {
+    std::vector<half> x(got.count), y(ref.count);
+    check(cudaMemcpy(x.data(), got.data, got.count * sizeof(half), cudaMemcpyDeviceToHost));
+    check(cudaMemcpy(y.data(), ref.data, ref.count * sizeof(half), cudaMemcpyDeviceToHost));
+    double sum = 0, norm = 0, worst = 0, max_err = 0, max_ref = 0;
+    bool finite = true;
+    for (size_t i = 0; i < got.count; i += n) {
+        double err2 = 0, ref2 = 0;
+        for (int j = 0; j < n; ++j) {
+            double value = __half2float(x[i+j]), target = __half2float(y[i+j]);
+            finite &= std::isfinite(value) && std::isfinite(target);
+            double diff = value - target;
+            err2 += diff * diff;
+            ref2 += target * target;
+            max_err = std::max(max_err, std::abs(diff));
+            max_ref = std::max(max_ref, std::abs(target));
+        }
+        worst = std::max(worst, std::sqrt(err2 / std::max(ref2, 1e-30)));
+        sum += err2;
+        norm += ref2;
+    }
+    if (!finite) return {INFINITY, INFINITY, INFINITY};
+    return {std::sqrt(sum / std::max(norm, 1e-30)), worst, max_err / std::max(max_ref, 1e-30)};
+}
+
+using Times = double[kDefaultBenchRounds];
+double variation(const Times& times) {
+    double mean = std::accumulate(times, times + kDefaultBenchRounds, 0.0) / kDefaultBenchRounds;
+    double squares = 0;
+    for (double ms : times) squares += (ms - mean) * (ms - mean);
+    return 100 * std::sqrt(squares / kDefaultBenchRounds) / mean;
+}
+
+int benchmark(GemmShape shape, cublasHandle_t handle, cudaStream_t stream,
+              const cudaDeviceProp& prop, int driver, int runtime, long long run_id) {
+    const int m = shape.m, n = shape.n, k = shape.k;
+    Buffer a(size_t(m)*k), b(size_t(n)*k), out(size_t(m)*n), ref(size_t(m)*n);
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<float> sample(-1, 1);
+    std::vector<half> ha(a.count), hb(b.count);
+    for (auto& v : ha) v = __float2half(sample(rng));
+    for (auto& v : hb) v = __float2half(sample(rng));
+    check(cudaMemcpy(a.data, ha.data(), a.count * sizeof(half), cudaMemcpyHostToDevice));
+    check(cudaMemcpy(b.data, hb.data(), b.count * sizeof(half), cudaMemcpyHostToDevice));
+    check(cudaDeviceSynchronize());
+    Plan plan(a.data, b.data, m, n, k);
+    auto launch = [&](bool native) {
+        if (native) {
+            plan.launch(out.data, stream);
+        } else {
+            // 行主序 D 等价于列主序 D^T = B_nk * A^T。
+            const float alpha = 1, beta = 0;
+            check(cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, n, m, k, &alpha,
+                b.data, CUDA_R_16F, k, a.data, CUDA_R_16F, k, &beta, ref.data, CUDA_R_16F, n,
+                CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+        }
+    };
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    do {
+        for (int i = 0; i < kDefaultWarmupIters; ++i) {
+            launch(false);
+            launch(true);
+        }
+        check(cudaStreamSynchronize(stream));
+    } while (std::chrono::duration<double>(Clock::now() - start).count() < kGlobalClockWarmupSec);
+
+    cudaEvent_t begin, end;
+    check(cudaEventCreate(&begin));
+    check(cudaEventCreate(&end));
+    Times native{}, live{};
+    for (int r = 0; r < kDefaultBenchRounds; ++r) {
+        for (int turn = 0; turn < 2; ++turn) {
+            const bool ours = (r + turn) & 1;
+            check(cudaEventRecord(begin, stream));
+            for (int i = 0; i < kDefaultBenchIters; ++i) launch(ours);
+            check(cudaEventRecord(end, stream));
+            check(cudaEventSynchronize(end));
+            float elapsed;
+            check(cudaEventElapsedTime(&elapsed, begin, end));
+            if (!(elapsed > 0) || !std::isfinite(elapsed)) return kExitCvUnstable;
+            (ours ? native[r] : live[r]) = double(elapsed) / kDefaultBenchIters;
+        }
+    }
+    check(cudaEventDestroy(begin));
+    check(cudaEventDestroy(end));
+    const Errors error = compare(out, ref, n);
+    bool ok = error.pass();
+    for (const Buffer* buf : {&a, &b, &out, &ref}) ok &= buf->intact();
+    // CPU FP64 独立核对参考矩阵的非对角元素。
+    for (int row : {0, m/2, m-1}) {
+        int col = (row + 17) % n;
+        double dot = 0;
+        for (int p = 0; p < k; ++p)
+            dot += double(__half2float(ha[row*k+p])) * __half2float(hb[col*k+p]);
+        half value;
+        check(cudaMemcpy(&value, ref.data + row*n + col, sizeof(value), cudaMemcpyDeviceToHost));
+        ok &= std::abs(dot - __half2float(value)) <= kMaxFullRelL2 * std::max(1.0, std::abs(dot));
+    }
+    const double cv = variation(native), live_cv = variation(live);
+    bool peak_ok = true;
+    double total_live = 0, total_native = 0;
+    for (int r = 0; r < kDefaultBenchRounds; ++r) {
+        total_live += live[r];
+        total_native += native[r];
+        for (double ms : {live[r], native[r]})
+            peak_ok &= compute_gemm_tflops(m,n,k,ms) <= kH100DenseFp16PeakTflops;
+    }
+    const bool stable = std::max(cv, live_cv) <= kMaxCvPct;
+    const char* gate = "N/A";
+    if (!ok || !peak_ok || !stable) gate = "INVALID";
+    else if (shape.is_primary) gate = gate_level_str(evaluate_gate(100 * total_live / total_native));
+    for (int r = 0; r < kDefaultBenchRounds; ++r) {
+        std::printf("%lld,\"%s\",sm_90a,%d,%d,unknown,", run_id, prop.name, runtime, driver);
+        std::printf("cublas,reference,NA,0,NA,%d,%d,%d,%d,%.9g,%.9g,100,0,0,0,%.6g,REFERENCE,%d\n",
+                    m,n,k,r+1,live[r],compute_gemm_tflops(m,n,k,live[r]),live_cv,int(ok));
+        std::printf("%lld,\"%s\",sm_90a,%d,%d,unknown,", run_id, prop.name, runtime, driver);
+        std::printf("v8b_tma_ws,B,%dx%dx%d,%d,m64n128k16,%d,%d,%d,%d,%.9g,%.9g,%.6f,%.9g,%.9g,%.9g,%.6g,%s,%d\n",
+                    BM,BN,BK,Stages,m,n,k,r+1,native[r],compute_gemm_tflops(m,n,k,native[r]),
+                    100 * live[r] / native[r],error.rel,error.row,error.peak,cv,gate,int(ok));
+    }
+    if (!ok) return kExitNumericalGateFail;
+    if (!peak_ok) return kExitSuperPeakSanity;
+    return stable ? kExitOk : kExitCvUnstable;
+}
+#endif
+} // namespace v8b
+} // namespace hopper_v8
+
+#ifndef HOPPER_V8B_NO_MAIN
+int main(int argc, char** argv) {
+    using namespace hopper_v8;
+    using namespace hopper_v8::v8b;
+    const auto* selected = argc == 1 ? nullptr : open_benchmark_csv(argc, argv);
+    if (argc != 1 && !selected) return kExitInvalidArgs;
+    int device, driver, runtime;
+    cudaDeviceProp prop{};
+    check(cudaGetDevice(&device));
+    check(cudaGetDeviceProperties(&prop, device));
+    if (prop.major != 9 || prop.minor != 0) return kExitArchUnsupported;
+    check(cudaDriverGetVersion(&driver));
+    check(cudaRuntimeGetVersion(&runtime));
+    cudaStream_t stream;
+    cublasHandle_t handle;
+    check(cudaStreamCreate(&stream));
+    check(cublasCreate(&handle));
+    check(cublasSetStream(handle, stream));
+    const long long run_id = std::chrono::system_clock::now().time_since_epoch().count();
+    std::puts(kCsvHeader);
+    int result = kExitOk;
+    for (const auto& shape : kProblemMatrix) {
+        if (selected && selected != &shape) continue;
+        int status = benchmark(shape, handle, stream, prop, driver, runtime, run_id);
+        if (status != kExitOk && (result == kExitOk || result == kExitCvUnstable)) result = status;
+    }
+    check(cublasDestroy(handle));
+    check(cudaStreamDestroy(stream));
+    return result;
+}
+#endif

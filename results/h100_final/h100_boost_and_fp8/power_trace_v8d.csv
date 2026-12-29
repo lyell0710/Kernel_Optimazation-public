@@ -1,0 +1,23 @@
+timestamp, power.draw [W], clocks.current.sm [MHz], temperature.gpu, clocks_event_reasons.sw_power_cap, clocks_event_reasons.hw_thermal_slowdown
+2026/12/29 03:02:58.498, 64.04 W, 345 MHz, 39.66, Not Active, Not Active
+2026/12/29 03:02:58.757, 64.05 W, 345 MHz, 39.56, Not Active, Not Active
+2026/12/29 03:02:59.008, 68.43 W, 1785 MHz, 40.19, Not Active, Not Active
+2026/12/29 03:02:59.258, 77.61 W, 1785 MHz, 40.25, Not Active, Not Active
+2026/12/29 03:02:59.509, 97.22 W, 1320 MHz, 40.28, Not Active, Not Active
+2026/12/29 03:02:59.759, 208.98 W, 990 MHz, 48.12, Active, Not Active
+2026/12/29 03:03:00.009, 275.03 W, 990 MHz, 48.53, Active, Not Active
+2026/12/29 03:03:00.259, 377.08 W, 825 MHz, 48.25, Active, Not Active
+2026/12/29 03:03:00.510, 421.21 W, 840 MHz, 48.16, Active, Not Active
+2026/12/29 03:03:00.760, 403.11 W, 855 MHz, 48.38, Active, Not Active
+2026/12/29 03:03:01.010, 399.47 W, 945 MHz, 49.16, Active, Not Active
+2026/12/29 03:03:01.260, 397.27 W, 870 MHz, 49.12, Active, Not Active
+2026/12/29 03:03:01.510, 398.14 W, 840 MHz, 48.91, Active, Not Active
+2026/12/29 03:03:01.761, 398.50 W, 885 MHz, 49.19, Active, Not Active
+2026/12/29 03:03:02.011, 398.66 W, 945 MHz, 49.84, Active, Not Active
+2026/12/29 03:03:02.261, 395.99 W, 885 MHz, 49.81, Active, Not Active
+2026/12/29 03:03:02.511, 397.20 W, 855 MHz, 49.72, Active, Not Active
+2026/12/29 03:03:02.762, 398.91 W, 885 MHz, 49.94, Active, Not Active
+2026/12/29 03:03:03.012, 398.95 W, 930 MHz, 50.34, Active, Not Active
+2026/12/29 03:03:03.262, 397.32 W, 900 MHz, 50.44, Active, Not Active
+2026/12/29 03:03:03.512, 398.06 W, 855 MHz, 50.41, Active, Not Active
+2026/12/29 03:03:03.763, 324.66 W, 1770 MHz, 44.38, Active, Not Active

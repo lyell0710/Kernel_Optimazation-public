@@ -1,0 +1,65 @@
+{
+  "contract_version": "1.0.0",
+  "project": "single_gpu_moe_variable_length_grouped_gemm",
+  "geometry": {
+    "E": 60,
+    "top_k": 4,
+    "K": 2048,
+    "N": 1408,
+    "dtype_io": "float16",
+    "dtype_accum": "float32",
+    "BM": 64,
+    "BN": 64,
+    "BK": 32,
+    "stages": 2
+  },
+  "matrix": {
+    "tokens": [32, 512, 4096],
+    "distributions": ["balanced", "hotspot", "concentrated"],
+    "tune_seed": 42,
+    "eval_seeds": [123, 456, 789],
+    "rounds": 5,
+    "interleaved_same_stream": true
+  },
+  "timing_regimes": {
+    "A": "prebuilt_table_gemm_only (shared-table CUDA vs Triton only)",
+    "B": "gpu_counts_to_table_and_gemm (shared-table CUDA vs Triton only; primary Persistent gate)",
+    "C": "e2e_sync_wallclock_with_routing_pack_unpack (all kernels vs torch.mm / padded torch.bmm)"
+  },
+  "gates": {
+    "rel_l2_max": 0.002,
+    "row_l2_max": 0.005,
+    "cv_pct_max": 5.0,
+    "persistent_speedup_gate_regime_B": 1.10,
+    "persistent_primary_cells": ["T512_hotspot", "T4096_hotspot"]
+  },
+  "csv_columns": [
+    "run_id",
+    "gpu_name",
+    "sm_arch",
+    "git_commit",
+    "seed",
+    "round",
+    "tokens",
+    "dist",
+    "regime",
+    "impl",
+    "total_rows",
+    "active_experts",
+    "total_m_tiles_Q",
+    "static_upper_U",
+    "latency_ms",
+    "tflops_effective",
+    "rel_l2",
+    "max_row_l2",
+    "pass_gate"
+  ],
+  "exit_codes": {
+    "ok": 0,
+    "invalid_args": 10,
+    "numerical_gate_fail": 20,
+    "memory_guard_fail": 21,
+    "cv_unstable": 30,
+    "ncu_perm_degraded": 40
+  }
+}
