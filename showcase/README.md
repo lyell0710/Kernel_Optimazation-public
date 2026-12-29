@@ -1,6 +1,15 @@
 # Visual Showcase
 
-Curated figures backing every headline metric in the root [`README.md`](../README.md), generated directly from frozen CSV artifacts under [`../results/`](../results/).
+Curated architecture diagrams and benchmark figures backing every headline metric in the root [`README.md`](../README.md), generated directly from frozen CSV artifacts under [`../results/`](../results/).
+
+## Architecture Diagrams (Light / Dark Adaptive SVG)
+
+| Diagram | Light Theme | Dark Theme | Scope |
+|---|---|---|---|
+| Hopper `sm_90a` 1P/2C Pipeline | [`diagrams/hopper_v8_pipeline_light.svg`](diagrams/hopper_v8_pipeline_light.svg) | [`diagrams/hopper_v8_pipeline_dark.svg`](diagrams/hopper_v8_pipeline_dark.svg) | `v8e` 128×256×64 4-stage `mbarrier` TMA Load/Store + 2-consumer `WGMMA m64n256k16` |
+| Zero-D2H GPU Task Table & MoE | [`diagrams/moe_zero_d2h_arch_light.svg`](diagrams/moe_zero_d2h_arch_light.svg) | [`diagrams/moe_zero_d2h_arch_dark.svg`](diagrams/moe_zero_d2h_arch_dark.svg) | Single-CTA exclusive scan ($Q \le \lceil R/B_M \rceil + E - 1$), 3-gen reversal, & SwiGLU fusion |
+
+## Benchmark Figures
 
 | # | Figure | Takeaway | Frozen Data |
 |---|---|---|---|

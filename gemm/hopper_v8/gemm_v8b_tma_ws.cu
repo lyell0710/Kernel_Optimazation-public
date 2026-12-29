@@ -24,17 +24,17 @@ constexpr int SharedBytes = BarrierBase + 2 * Stages * sizeof(uint64_t);
 static_assert(StageBytes % kSmemSwizzleAlignBytes == 0 && ABytes % 1024 == 0);
 static_assert(SharedBytes < (1 << 18) && WG * (40 + 2 * 232) <= 65536);
 
-// 1. 问题：两个消费者共享 B，如何只搬一次并保证异步代理可见？
-// vs v8a / vs CUTLASS ex48 (53.4%): 用硬件二维搬运替代线程分摊地址计算，显式表达流水线所有权。
-// 2. 机制：full 等待一个到达和两块数据，empty 收齐两个计算组的全部线程。
-// 3. 边界：初始 phase 为 0，首轮直接占用空槽，跨 CTA 内的输出块连续计算代次。
+// 1. Problem: two consumer warpgroups share B without redundant loads under async TMA.
+// vs v8a / CUTLASS ex48 (53.4%): hardware 2D TMA replaces thread-level address ALU & cp.async.
+// 2. Protocol: full[s] tracks 1 producer arrival + 2 TMA byte counts; empty[s] tracks 2 consumer WGs.
+// 3. Boundary: initial phase=0; sequence counter advances continuously across persistent tiles.
 __device__ __forceinline__ void init_barrier(unsigned addr, unsigned arrivals) {
-    // mbarrier.init 初始化 CTA 共享内存中的 64 位计数器与相位。
+    // Initialize 64-bit CTA mbarrier arrival count and phase bit.
     asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" :: "r"(addr), "r"(arrivals) : "memory");
 }
 
 __device__ __forceinline__ void wait_phase(unsigned addr, unsigned parity) {
-    // try_wait.parity 在指定相位完成时置谓词，selp 把谓词转成轮询结果，超时重试。
+    // Poll mbarrier.try_wait.parity until the target phase flips.
     unsigned done;
     do {
         asm volatile("{ .reg .pred p; mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2; "
@@ -44,25 +44,24 @@ __device__ __forceinline__ void wait_phase(unsigned addr, unsigned parity) {
 
 __device__ __forceinline__ void load_box(unsigned dst, const CUtensorMap* map,
                                          int k, int row, unsigned full) {
-    // bulk.tensor.2d 以元素坐标 (K,行) 读取全局张量，按 map 重排，完成时扣减 full 的字节数。
+    // Issue 2D TMA bulk tensor load at element coords (k, row), crediting full[s] tx-bytes.
     asm volatile("cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes "
                  "[%0], [%1, {%2, %3}], [%4];" :: "r"(dst), "l"(map), "r"(k), "r"(row), "r"(full) : "memory");
 }
 
 __device__ __forceinline__ void release_slot(unsigned empty) {
-    // arrive 以 release 语义归还本线程的读取权，最后一次到达翻转相位。
+    // Release consumer read ownership; final arrival flips the empty barrier phase.
     asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];" :: "r"(empty) : "memory");
 }
 
-// 1. 问题：每组负责 64 行，每线程持有 64 个 FP32 累加器。
-// vs v8a / vs CUTLASS ex48 (53.4%): 保留宽 N 指令，显式保留一个在途组以重叠相邻 K 块。
-// 2. 机制：K 连续的两个 SS 操作数均使用 128B swizzle，8 行跨 1024B。
-// 3. 边界：每次从字节地址重建描述符，K 子块偏移只作用于首行，硬件执行行 XOR。
+// 1. Consumer warpgroup owns 64 rows (64 FP32 accumulators/thread for N=128).
+// vs v8a / CUTLASS ex48: keeps 1 in-flight WGMMA group to overlap adjacent K-tiles.
+// 2. Both K-major SMEM descriptors use 128B swizzle (8-row stride = 1024 B).
+// 3. Re-encodes descriptor per K16 substep; hardware applies row-XOR swizzle.
 __device__ __forceinline__ void mma(float (&d)[64], unsigned a, unsigned b) {
     const uint64_t da = encode_gmma_desc(a, kAlignBytes, kSmemSwizzleAlignBytes, GmmaSwizzle::k128B);
     const uint64_t db = encode_gmma_desc(b, kAlignBytes, kSmemSwizzleAlignBytes, GmmaSwizzle::k128B);
-    // setp 创建恒真累加谓词。mma_async 在四个 warp 上异步执行 D += A * B^T，
-    // 两个输入缩放均为 +1，两个转置位均为 0（K-major）。
+    // Asynchronous warpgroup m64n128k16 FP16->FP32 MMA (scale_d=1, scale_a/b=+1, K-major).
     asm volatile("{ .reg .pred accumulate; setp.ne.b32 accumulate, 1, 0; "
                  "wgmma.mma_async.sync.aligned.m64n128k16.f32.f16.f16 {"
                  "%0,%1,%2,%3,%4,%5,%6,%7,"
@@ -96,10 +95,9 @@ __device__ __forceinline__ void store_tile(half* out, int n, int lane, const flo
     }
 }
 
-// 1. 问题：常驻 CTA 跨输出块复用环，生产者可能提前进入下一块。
-// vs v8a / vs CUTLASS ex48 (53.4%): 用 1 个搬运组和 2 个计算组显式分配寄存器与 SM 工作量。
-// 2. 机制：按 SM 数限制网格，三个组独立推进相同的 grid-stride 序列。
-// 3. 边界：只有初始化需要 12 个 warp 会合，稳态仅用槽位屏障，尾块排空后写回。
+// 1. Persistent 1P/2C CTA reuses the 4-stage SMEM ring across output tiles.
+// 2. Grid capped at SM count; producer & consumers advance identical grid-stride sequences.
+// 3. Only initialization uses CTA __syncthreads; steady-state relies solely on per-stage mbarriers.
 __global__ __launch_bounds__(Threads, 1) void kernel(
         const __grid_constant__ CUtensorMap map_a, const __grid_constant__ CUtensorMap map_b,
         half* __restrict__ out, int n, int k, int tiles) {
@@ -110,16 +108,16 @@ __global__ __launch_bounds__(Threads, 1) void kernel(
     const int tid = threadIdx.x;
     const int group = tid / WG;
     if (group == 0) {
-        // dec 将每线程寄存器上限降到 40，释放到 CTA 寄存器池。
+        // Release excess registers from producer WG back to the CTA register pool.
         asm volatile("setmaxnreg.dec.sync.aligned.u32 40;" ::: "memory");
         if (tid < Stages) {
             init_barrier(full + tid * 8, 1);
             init_barrier(empty + tid * 8, 2 * WG);
-            // proxy fence 将普通代理初始化结果发布给 TMA 异步代理。
+            // Publish mbarrier initialization to the TMA async proxy.
             asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
         }
     } else {
-        // inc 从同一 CTA 池取得每线程 232 个寄存器的配额。
+        // Claim 232 registers/thread for each consumer WG from the CTA pool.
         asm volatile("setmaxnreg.inc.sync.aligned.u32 232;" ::: "memory");
     }
     __syncthreads();
@@ -129,7 +127,7 @@ __global__ __launch_bounds__(Threads, 1) void kernel(
     uint64_t sequence = 0;
     if (group == 0) {
         unsigned elected;
-        // elect.sync 在完整 warp 中选出唯一发射者，selp 将谓词转成整数。
+        // Elect a single lane in warp 0 to issue TMA descriptors.
         asm volatile("{ .reg .pred p; elect.sync _|p, 0xffffffff; selp.u32 %0, 1, 0, p; }"
                      : "=r"(elected));
         if (!elected) return;
@@ -142,7 +140,7 @@ __global__ __launch_bounds__(Threads, 1) void kernel(
                 if (sequence >= Stages) wait_phase(empty + slot * 8, phase ^ 1);
                 const unsigned ready = full + slot * 8;
                 const unsigned dst = base + slot * StageBytes;
-                // arrive.expect_tx 原子登记两次 TMA 的总字节数并完成唯一生产者到达。
+                // Register expected TMA byte count and complete single producer arrival.
                 asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;"
                              :: "r"(ready), "r"(StageBytes) : "memory");
                 load_box(dst, &map_a, step * BK, row, ready);
@@ -156,7 +154,7 @@ __global__ __launch_bounds__(Threads, 1) void kernel(
         float d[64] = {};
         #pragma unroll
         for (int i = 0; i < 64; ++i) asm volatile("" : "+f"(d[i]));
-        // fence 排序普通寄存器清零与后续异步累加。
+        // Fence regular accumulator zero-init before async WGMMA reads/writes.
         asm volatile("wgmma.fence.sync.aligned;" ::: "memory");
         for (int step = 0; step < steps; ++step, ++sequence) {
             const unsigned slot = sequence % Stages;
@@ -166,12 +164,12 @@ __global__ __launch_bounds__(Threads, 1) void kernel(
             for (int kk = 0; kk < BK; kk += 16) {
                 mma(d, src + (row_offset * BK + kk) * 2, src + ABytes + kk * 2);
             }
-            // commit_group 把四次 K16 组成一组，wait_group 1 保证前一组已读完共享内存。
+            // Commit 4 K16 substeps as 1 group; wait_group 1 ensures prior stage SMEM is free.
             asm volatile("wgmma.commit_group.sync.aligned;\n\t"
                          "wgmma.wait_group.sync.aligned 1;" ::: "memory");
             if (step) release_slot(empty + ((sequence - 1) % Stages) * 8);
         }
-        // wait_group 0 排空最后一组，允许普通指令读取 FP32 结果。
+        // Drain final WGMMA group before reading FP32 accumulators in epilogue.
         asm volatile("wgmma.wait_group.sync.aligned 0;" ::: "memory");
         #pragma unroll
         for (int i = 0; i < 64; ++i) asm volatile("" : "+f"(d[i]));
@@ -210,7 +208,7 @@ CUtensorMap encode_map(const half* ptr, int rows, int k, int box_rows) {
     return map;
 }
 
-// 在计时区外构建，生命周期内固定设备、形状和输入地址。只接受完整 tile。
+// Pre-encoded TMA plan constructed outside timing loops; full-tile inputs only.
 struct Plan {
     CUtensorMap a, b;
     int n, k, tiles, blocks;
@@ -318,7 +316,7 @@ int benchmark(GemmShape shape, cublasHandle_t handle, cudaStream_t stream,
         if (native) {
             plan.launch(out.data, stream);
         } else {
-            // 行主序 D 等价于列主序 D^T = B_nk * A^T。
+            // Row-major D = A @ B_nk^T maps to column-major D^T = B_nk @ A^T.
             const float alpha = 1, beta = 0;
             check(cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, n, m, k, &alpha,
                 b.data, CUDA_R_16F, k, a.data, CUDA_R_16F, k, &beta, ref.data, CUDA_R_16F, n,
@@ -357,7 +355,7 @@ int benchmark(GemmShape shape, cublasHandle_t handle, cudaStream_t stream,
     const Errors error = compare(out, ref, n);
     bool ok = error.pass();
     for (const Buffer* buf : {&a, &b, &out, &ref}) ok &= buf->intact();
-    // CPU FP64 独立核对参考矩阵的非对角元素。
+    // Independent CPU FP64 spot-check on off-diagonal reference elements.
     for (int row : {0, m/2, m-1}) {
         int col = (row + 17) % n;
         double dot = 0;

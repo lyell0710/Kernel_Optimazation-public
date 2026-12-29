@@ -1,12 +1,9 @@
 #pragma once
 
-// 单 GPU MoE 变长 Grouped GEMM 建表 | sm_89 / sm_90
-// 输入设备端非负 int32 counts[E]，1 <= E <= 1024，R = sum(counts) 可用 int32 表示。
-// 输出 16 B 对齐的 GroupedTaskItem tasks[U]，U = max_m_tiles(R,E,kBlockM)，仅 [0,Q) 有效。
-// 设备端 Q[1] 与可选行偏移 offsets[E+1] 均为 int32，所有 int32 数组按 4 B 对齐。
-// 面向按专家连续打包的 FP16 X[R,K]，只处理元数据。瓶颈为扫描同步与热点专家写表。
-// vs v6: 稠密 GEMM 由矩形 grid 直接定位 m,n。MoE 每个专家独立分块，主机按 U 发射，
-// GPU 建表并保存 Q，后续同流 GEMM 在读取 tasks[m] 前过滤 m >= Q，避免 D2H 同步。
+// Zero-D2H GPU exclusive-scan task table builder for MoE Grouped GEMM (sm_80 / sm_89 / sm_90).
+// Input: device non-negative int32 counts[E] (1 <= E <= 1024).
+// Output: 16B-aligned GroupedTaskItem tasks[U] (U = ceil(R/BM) + E - 1), valid in [0, Q),
+// plus device scalar Q[1] and optional offsets[E + 1]. Eliminates CPU readback for CUDA Graph.
 
 #include "../grouped_contract/grouped_gemm_contract.h"
 #include <cuda_runtime.h>
@@ -14,7 +11,7 @@
 namespace moe_grouped {
 namespace table_detail {
 
-// 完整 warp 同时扫描行数和 M 块数。无效 lane 贡献零，仍参与全部 shuffle。
+// Warp-wide inclusive scan over (rows, tiles); inactive lanes contribute 0.
 __device__ __forceinline__ int2 inclusive_scan(int2 value, int lane) {
 #pragma unroll
     for (int delta = 1; delta < 32; delta <<= 1) {
@@ -30,7 +27,7 @@ __device__ __forceinline__ int2 inclusive_scan(int2 value, int lane) {
 
 }  // namespace table_detail
 
-// 单 CTA，blockIdx.x = 0，blockDim.x = 32 * ceil(E/32)。直接调用也需遵守此约定。
+// Single-CTA kernel: gridDim.x = 1, blockDim.x = 32 * ceil(E / 32).
 static __global__ void build_grouped_task_table_kernel(
     const int32_t* d_expert_counts, GroupedTaskItem* d_tasks, int32_t* d_num_tasks,
     int32_t* d_expert_offsets = nullptr, int32_t num_experts = kNumExperts,
@@ -70,15 +67,14 @@ static __global__ void build_grouped_task_table_kernel(
     const int tiles = count / kBlockM + (count % kBlockM != 0);
     const int2 local = table_detail::inclusive_scan(make_int2(count, tiles), lane);
 
-    // 两个独立的 32 位数组使 warp 0 连续访问不同 bank，其余 warp 读取同址广播。
-    // 元数据只读一次，无需 padding、swizzle 或 cp.async 多级流水。
+    // Separate 32-entry arrays give conflict-free warp-0 scan and broadcast reads.
     __shared__ int warp_rows[32];
     __shared__ int warp_tiles[32];
     if (lane == 31) {
         warp_rows[warp] = local.x;
         warp_tiles[warp] = local.y;
     }
-    __syncthreads();  // warp 0 读取前，所有 warp 的总和必须可见。
+    __syncthreads();  // Wait for all warp totals before warp 0 scans.
     if (warp == 0) {
         const int rows = lane < warp_count ? warp_rows[lane] : 0;
         const int blocks = lane < warp_count ? warp_tiles[lane] : 0;
@@ -92,11 +88,10 @@ static __global__ void build_grouped_task_table_kernel(
             }
         }
     }
-    __syncthreads();  // 发布跨 warp 排他前缀，之后各线程可独立结束。
+    __syncthreads();  // Publish inter-warp exclusive prefixes.
     if (expert >= num_experts) return;
 
-    // threadIdx.x -> expert，减去自身贡献得到全局行起点和独占任务区间起点。
-    // 空专家仍写 offsets，循环执行零次。n 由消费端 grid 映射，k 在 GEMM 内归约。
+    // Exclusive row & task bases; empty experts emit zero task descriptors.
     const int row_base = warp_rows[warp] + (local.x - count);
     const int task_base = warp_tiles[warp] + (local.y - tiles);
     if (d_expert_offsets) {
@@ -110,7 +105,7 @@ static __global__ void build_grouped_task_table_kernel(
     }
 }
 
-// 调用方保证任务表指针非空且容量至少为 U。仅检查发射状态，消费端依赖同流顺序。
+// Caller guarantees non-null d_tasks with capacity >= U; ordered via CUDA stream.
 inline cudaError_t launch_build_grouped_task_table(
     const int32_t* d_expert_counts, GroupedTaskItem* d_tasks, int32_t* d_num_tasks,
     int32_t* d_expert_offsets = nullptr, int32_t num_experts = kNumExperts,

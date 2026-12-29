@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 392" width="960" height="392">
+  <defs>
+    <style>
+      .title { font: 700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0F172A; }
+      .subtitle { font: 500 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #475569; }
+      .card-title { font: 700 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0F172A; }
+      .body { font: 500 10.8px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #475569; }
+      .mono { font: 600 10.4px "SFMono-Regular", Menlo, Consolas, monospace; fill: #0F172A; }
+      .tag { font: 700 9.6px "SFMono-Regular", Menlo, Consolas, monospace; }
+      .kpi { font: 600 11px "SFMono-Regular", Menlo, Consolas, monospace; fill: #F8FAFC; }
+      .kpi-hi { font: 700 11px "SFMono-Regular", Menlo, Consolas, monospace; fill: #60A5FA; }
+    </style>
+    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#64748B" />
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1D4ED8" />
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#15803D" />
+    </marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="959" height="391" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
+
+  <text x="24" y="32" class="title">Hopper sm_90a Native GEMM (v8e) — 1P/2C Warp-Specialized 4-Stage TMA + WGMMA Pipeline</text>
+  <text x="24" y="50" class="subtitle">Pure CUDA + inline PTX (zero CUTLASS runtime) · CTA Tile 128×256×64 · 192 KB SMEM · 154 regs/thread · 0 bytes spill</text>
+
+  <!-- Stage 1: HBM3 + L2 Swizzle -->
+  <rect x="24" y="68" width="154" height="238" rx="9" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+  <rect x="34" y="78" width="82" height="18" rx="4" fill="#E2E8F0"/>
+  <text x="41" y="90.5" class="tag" fill="#475569">GLOBAL / L2</text>
+  <text x="34" y="116" class="card-title">HBM3 + Swizzle</text>
+  <text x="34" y="137" class="mono">A [M, K] FP16</text>
+  <text x="34" y="154" class="mono">B [N, K] FP16</text>
+  <rect x="34" y="170" width="134" height="58" rx="6" fill="#EFF6FF" stroke="#93C5FD"/>
+  <text x="42" y="187" class="tag" fill="#1D4ED8">v8c · L2 SWIZZLE</text>
+  <text x="42" y="203" class="body">GROUP_M=8 snake</text>
+  <text x="42" y="218" class="body">L2_PROMOTION_128B</text>
+  <rect x="34" y="238" width="134" height="54" rx="6" fill="#F0FDF4" stroke="#86EFAC"/>
+  <text x="42" y="255" class="tag" fill="#15803D">8192³ IMPACT</text>
+  <text x="42" y="274" class="mono" fill="#15803D">+28.1% L2 reuse</text>
+
+  <line x1="178" y1="172" x2="202" y2="172" stroke="#1D4ED8" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+
+  <!-- Stage 2: Producer WG -->
+  <rect x="206" y="68" width="174" height="238" rx="9" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.3"/>
+  <rect x="216" y="78" width="106" height="18" rx="4" fill="#1D4ED8"/>
+  <text x="223" y="90.5" class="tag" fill="#FFFFFF">PRODUCER (1 WG)</text>
+  <text x="216" y="116" class="card-title">Async 2D TMA Load</text>
+  <text x="216" y="136" class="body">Single elected thread</text>
+  <text x="216" y="153" class="mono">elect + UTMALDG.2D</text>
+  <rect x="216" y="168" width="154" height="62" rx="6" fill="#FFFFFF" stroke="#93C5FD"/>
+  <text x="224" y="185" class="tag" fill="#1D4ED8">EMPTY BARRIER</text>
+  <text x="224" y="202" class="mono">mbarrier.wait(e[s])</text>
+  <text x="224" y="218" class="body">expect_tx: 48 KB/st</text>
+  <rect x="216" y="240" width="154" height="52" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="224" y="257" class="tag" fill="#475569">ZERO REG LOAD</text>
+  <text x="224" y="275" class="body">No LDGSTS addr ALU</text>
+
+  <line x1="380" y1="172" x2="404" y2="172" stroke="#1D4ED8" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+
+  <!-- Stage 3: 4-Stage Ring SMEM -->
+  <rect x="408" y="68" width="172" height="238" rx="9" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.3"/>
+  <rect x="418" y="78" width="126" height="18" rx="4" fill="#B45309"/>
+  <text x="425" y="90.5" class="tag" fill="#FFFFFF">SMEM RING (192 KB)</text>
+  <text x="418" y="116" class="card-title">4-Stage 128B Swizzle</text>
+  <rect x="418" y="128" width="152" height="24" rx="4" fill="#FFFFFF" stroke="#FCD34D"/>
+  <text x="426" y="144" class="mono">St 0 · A(16K)+B(32K)</text>
+  <rect x="418" y="157" width="152" height="24" rx="4" fill="#FFFFFF" stroke="#FCD34D"/>
+  <text x="426" y="173" class="mono">St 1 · A(16K)+B(32K)</text>
+  <rect x="418" y="186" width="152" height="24" rx="4" fill="#FFFFFF" stroke="#FCD34D"/>
+  <text x="426" y="202" class="mono">St 2 · A(16K)+B(32K)</text>
+  <rect x="418" y="215" width="152" height="24" rx="4" fill="#FFFFFF" stroke="#FCD34D"/>
+  <text x="426" y="231" class="mono">St 3 · A(16K)+B(32K)</text>
+  <text x="418" y="264" class="mono">full[4] / empty[4]</text>
+  <text x="418" y="282" class="body">Parity phase-flip sync</text>
+
+  <line x1="580" y1="172" x2="604" y2="172" stroke="#15803D" stroke-width="1.8" marker-end="url(#arr-green)"/>
+
+  <!-- Stage 4: 2 Consumer Warpgroups -->
+  <rect x="608" y="68" width="180" height="238" rx="9" fill="#F0FDF4" stroke="#86EFAC" stroke-width="1.3"/>
+  <rect x="618" y="78" width="122" height="18" rx="4" fill="#15803D"/>
+  <text x="625" y="90.5" class="tag" fill="#FFFFFF">CONSUMERS (2 WGs)</text>
+  <text x="618" y="116" class="card-title">Large-N WGMMA</text>
+  <text x="618" y="135" class="mono">HGMMA.64x256x16.F32</text>
+  <rect x="618" y="148" width="160" height="40" rx="5" fill="#FFFFFF" stroke="#86EFAC"/>
+  <text x="626" y="164" class="mono">WG1: M[0..63]×N[256]</text>
+  <text x="626" y="179" class="body">128 thr · FP32 accum</text>
+  <rect x="618" y="195" width="160" height="40" rx="5" fill="#FFFFFF" stroke="#86EFAC"/>
+  <text x="626" y="211" class="mono">WG2: M[64..127]×N256</text>
+  <text x="626" y="226" class="body">128 thr · FP32 accum</text>
+  <rect x="618" y="242" width="160" height="50" rx="5" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="626" y="259" class="tag" fill="#15803D">v8e · HW ZERO INIT</text>
+  <text x="626" y="277" class="mono">scale_d=0 (RZ,!UPT)</text>
+
+  <line x1="788" y1="172" x2="810" y2="172" stroke="#6D28D9" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <!-- Stage 5: TMA 2D Store Epilogue -->
+  <rect x="814" y="68" width="122" height="238" rx="9" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.3"/>
+  <rect x="822" y="78" width="102" height="18" rx="4" fill="#6D28D9"/>
+  <text x="829" y="90.5" class="tag" fill="#FFFFFF">EPILOGUE (v8e)</text>
+  <text x="822" y="116" class="card-title">2D TMA Store</text>
+  <text x="822" y="138" class="body">FP32 → FP16</text>
+  <text x="822" y="155" class="body">pack to SMEM</text>
+  <text x="822" y="178" class="mono">UTMASTG.2D×4</text>
+  <text x="822" y="199" class="body">async bulk store</text>
+  <text x="822" y="216" class="body">to C [M, N]</text>
+  <rect x="822" y="236" width="106" height="56" rx="5" fill="#FFFFFF" stroke="#C4B5FD"/>
+  <text x="830" y="253" class="tag" fill="#6D28D9">VERIFIED</text>
+  <text x="830" y="270" class="mono">rel_L2 = 0.0</text>
+  <text x="830" y="284" class="mono">STL=0 LDL=0</text>
+
+  <!-- Clean non-overlapping feedback arrow strictly below cards -->
+  <path d="M 698 306 L 698 326 L 293 326 L 293 310" fill="none" stroke="#64748B" stroke-width="1.4" stroke-dasharray="5,4" marker-end="url(#arr)"/>
+  <text x="394" y="339" class="tag" fill="#475569">wgmma.wait_group → arrive empty[s]</text>
+
+  <!-- Bottom KPI Bar -->
+  <rect x="24" y="350" width="912" height="30" rx="7" fill="#0F172A" stroke="#CBD5E1"/>
+  <text x="38" y="369" class="kpi">H100 NVL (CUDA 13.2):</text>
+  <text x="190" y="369" class="kpi-hi">99.4% / 100.8% / 101.2%</text>
+  <text x="366" y="369" class="kpi">live cuBLAS (400W steady, nsys 99.5%)  |</text>
+  <text x="646" y="369" class="kpi-hi">486.5 TFLOPS (90.6%)</text>
+  <text x="804" y="369" class="kpi">boost clocks</text>
+</svg>

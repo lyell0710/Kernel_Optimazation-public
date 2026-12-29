@@ -25,7 +25,7 @@
 //   - Primary 4096^3 FP16 GEMM has Arithmetic Intensity = 4096 / 3 = 1365.3
 //     FLOP/Byte >> H100 Ridge Point (~295 FLOP/Byte @ 989 TFLOPS / 3.35 TB/s)
 //     -> Strictly Compute / Tensor Core Issue & Math-Pipe Utilization Bound.
-//   - Historical H100 baselines (measured in EXP-K13 & docs/hopper/wgmma_v7_notes.md,
+//   - Historical H100 baselines (prior sm_90 reference runs,
 //     NVIDIA H100 80GB HBM3, CUDA 13.0.3, 4096^3 FP16, 3-round mean):
 //       * cuBLAS (`nvjet_sm90_hsh_256x128_64x4_...`): 794.1 TFLOPS (100.0%)
 //       * CUTLASS 3.x SM90 Example 48 (FP16, WGMMA+TMA+WS): 423.6 TFLOPS (53.4%)
@@ -69,7 +69,7 @@ struct GemmShape {
 
 inline constexpr GemmShape kProblemMatrix[] = {
     {2048, 2048, 2048, "2048_cubed_l2_trans", false}, // Working set ~24 MB < 50 MB H100 L2
-    {4096, 4096, 4096, "4096_cubed_primary",  true},  // Primary gate anchor (matches EXP-K13)
+    {4096, 4096, 4096, "4096_cubed_primary",  true},  // Primary gate anchor
     {8192, 8192, 8192, "8192_cubed_sustained", false} // Sustained HBM + steady-state clock
 };
 
@@ -82,7 +82,7 @@ inline constexpr int32_t kSmemSwizzleAlignBytes = 1024; // 128B swizzle repeatin
 inline constexpr int32_t kWarpgroupThreads = 128;       // 4 contiguous warps = 1 warpgroup
 
 // ----------------------------------------------------------------------------
-// 2. Authentic Historical H100 Baselines (4096^3 FP16, EXP-K13 & v7 notes)
+// 2. Authentic Historical H100 Baselines (4096^3 FP16, prior sm_90 runs)
 //    WARNING: Reference anchors ONLY for documentation & sanity checks.
 //             Runtime Gate ratios MUST be computed against live in-process
 //             cuBLAS (`cublasGemmEx` / `cublasLt`) on the same H100 clock state

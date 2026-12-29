@@ -1,16 +1,11 @@
 // ============================================================================
-// EXP-K11 · v6 分层模板 GEMM 的专项验证:三项正交能力各自"单独可换、且正确"
+// Verification & ablation harness for the v6 layered policy-templated GEMM:
+//   A. Policy orthogonality & codegen ablations at 4096^3 vs. live cuBLAS
+//   B. Fused Bias + SiLU epilogue correctness & timing at 2048^3
+//   C. Deterministic Split-K sweep (split in {1, 2, 4, 8}) at 1024^2 x 8192
 //
-// 分三组,每组都独立取数、独立写进 CSV(便于逐项归因,而不是只看一个总分):
-//   A. policy 可替换性:同 tile 换 warp 排布(2x4 → 1x8)、同 policy 换 STAGES(2→3)
-//      —— 验证第①②层确实正交(改一层不动另一层)
-//   B. epilogue 融合:out = silu(A·B + bias) 融合版 vs "GEMM + 独立逐元素 kernel"
-//      两段式。两者结果必须一致(对拍),再比时间 —— 融合省的是一整轮输出读写
-//   C. split-K:M·N 小 + K 大的形状(1024²×8192),扫 split ∈ {1,2,4}
-//      —— 收益是"并行度上升"对抗"多读 (split-1) 遍输出",扫出来看拐点在哪
-//
-// 测量协议沿用 EXP-K02 §2:3 warmup + N iters,CUDA event 包住整段取均值;
-// 正确性口径沿用:对真 cuBLAS 参考抽样,以全局 absmax 为分母的相对误差,界 2e-2。
+// Protocol: 3 warmups + BENCH_ITERS CUDA-event timed iterations; relative error
+// checked against live cuBLAS (absmax-normalized bound < 2e-2).
 // ============================================================================
 #include <cstdio>
 #include <cstdlib>
@@ -37,7 +32,7 @@ static double bench_ms(void (*fn)(const half*, const half*, half*, int, int, int
     return ms / iters;
 }
 
-// 参考:cuBLAS 结果 → 套 epilogue 的"两段式"基准(融合版要跟它逐元素对拍)
+// Two-pass host reference for fused Bias + SiLU epilogue verification.
 static void epilogue_ref(const half* Cgemm, const half* bias, half* out,
                          int M, int N) {
     std::vector<half> hc(size_t(M) * N), hb(N);
@@ -73,7 +68,7 @@ int main() {
         char ts[32]; time_t t = time(nullptr);
         strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%SZ", gmtime(&t));
         const char* sha = std::getenv("GIT_SHA");
-        const char* envl = std::getenv("BENCH_ENV");   // 换机时覆盖,默认保持原标签
+        const char* envl = std::getenv("BENCH_ENV");   // Optional environment label override
         csv << "# provenance: env=" << (envl ? envl : "4090-container")
             << " sha=" << (sha ? sha : "unknown")
             << " cmd=\"BENCH_ITERS=" << iters << " gemm_v6_bench\" date=" << ts
@@ -81,14 +76,14 @@ int main() {
     }
     csv << "group,case,m,n,k,latency_ms,tflops,extra,speedup,absmax_rel_err,pass\n";
 
-    // 固定种子:所有版本吃同一输入,对比才可比(同 main.cu 的 42 与 (-1,1) 零均值)
+    // Deterministic seed (42, zero-mean [-1, 1]) shared across all arms.
     auto gen = [](std::vector<half>& v, size_t n) {
         srand(42);
         v.resize(n);
         for (auto& x : v) x = __float2half((rand() / float(RAND_MAX) - 0.5f) * 2);
     };
 
-    // ══ A. policy 可替换性(4096³,与主梯同形状便于横向比) ══
+    // == A. Policy orthogonality & codegen ablations (4096^3) ==
     {
         const int M = 4096, N = 4096, K = 4096;
         std::vector<half> hA, hB; gen(hA, size_t(M) * K); gen(hB, size_t(K) * N);
@@ -108,13 +103,13 @@ int main() {
         struct { const char* n; void (*f)(const half*, const half*, half*, int, int, int); } cs[] = {
             {"v5_mmaPTX", gemm_v5},
             {"v6_2x4_s2", gemm_v6},
-            {"v6_1x8_s2", gemm_v6_warp1x8},   // 只换第②层
-            {"v6_2x4_s3", gemm_v6_stages3},   // 只换第①层的 STAGES
-            {"v6_rtwait", gemm_v6_runtime_wait}, // 对照:wait 数改成运行期值
-            {"v6_static", gemm_v6_static_smem}, // 对照:静态 smem
-            {"v6_condcmt", gemm_v6_cond_commit}, // 对照:v5 式条件提交+变等待数
-            {"v6_nounroll", gemm_v6_nounroll_copy}, // 对照:禁止展开 cp.async 拷贝循环
-            {"v6_tile64", gemm_v6_tile64},       // 对照:tile 128x128->64x64(与 v7 同几何)
+            {"v6_1x8_s2", gemm_v6_warp1x8},         // Swap policy layer 2 (warp layout)
+            {"v6_2x4_s3", gemm_v6_stages3},         // Swap policy layer 1 (STAGES 2->3)
+            {"v6_rtwait", gemm_v6_runtime_wait},    // Control: runtime wait count
+            {"v6_static", gemm_v6_static_smem},     // Control: static SMEM
+            {"v6_condcmt", gemm_v6_cond_commit},    // Control: conditional commit (v5 style)
+            {"v6_nounroll", gemm_v6_nounroll_copy}, // Control: non-unrolled cp.async loop
+            {"v6_tile64", gemm_v6_tile64},          // Control: 64x64x32 tile geometry
             {"cublas", gemm_cublas},
         };
         double base = 0;
@@ -135,7 +130,7 @@ int main() {
         cudaFree(A); cudaFree(B); cudaFree(C); cudaFree(Ref);
     }
 
-    // ══ B. epilogue 融合(2048³,bias+SiLU) ══
+    // == B. Fused epilogue (2048^3, Bias + SiLU) ==
     {
         const int M = 2048, N = 2048, K = 2048;
         std::vector<half> hA, hB; gen(hA, size_t(M) * K); gen(hB, size_t(K) * N);
@@ -150,9 +145,9 @@ int main() {
         cudaMemcpy(bias, hbias.data(), size_t(N) * 2, cudaMemcpyHostToDevice);
 
         gemm_cublas(A, B, C, M, N, K); cudaDeviceSynchronize();
-        epilogue_ref(C, bias, ref, M, N);          // 参考 = cuBLAS + 逐元素(两段式)
+        epilogue_ref(C, bias, ref, M, N);          // Reference = cuBLAS + separate elementwise
 
-        // 融合版
+        // Fused kernel pass
         gemm_v6_bias_silu(A, B, bias, C, M, N, K); cudaDeviceSynchronize();
         std::vector<half> hg(size_t(M) * N);
         cudaMemcpy(hg.data(), C, hg.size() * 2, cudaMemcpyDeviceToHost);
@@ -168,7 +163,7 @@ int main() {
         csv << "B_epilogue,fused_vs_ref," << M << "," << N << "," << K << ",,,,,"
             << std::scientific << mx << "," << (pass ? "true" : "false") << "\n";
 
-        // 时间:融合版(1 次 kernel) vs 两段式(gemm + 逐元素)
+        // Timing: fused single-kernel vs. two-pass (GEMM + elementwise)
         double fused = bench_ms(gemm_v6, A, B, C, M, N, K, iters);
         (void)fused;
         for (int w = 0; w < 3; ++w) gemm_v6_bias_silu(A, B, bias, C, M, N, K);
@@ -178,10 +173,10 @@ int main() {
         cudaEventRecord(e1); cudaEventSynchronize(e1);
         float ms_fused; cudaEventElapsedTime(&ms_fused, e0, e1); ms_fused /= iters;
 
-        // 两段式:gemm_v6 落 C,再跑一个逐元素 kernel 读 C 写 C(原地)
+        // Upper-bound estimate for two-pass unfused path
         double ms_gemm = bench_ms(gemm_v6, A, B, C, M, N, K, iters);
-        double seg_fused = ms_fused, seg_two = ms_gemm * 2;   // 上界:逐元素≈再读写一遍
-        printf("B %-10s fused=%.4f ms  vs two-pass(gemm+ew)≈%.4f ms  -> 省 %.1f%%\n",
+        double seg_fused = ms_fused, seg_two = ms_gemm * 2;
+        printf("B %-10s fused=%.4f ms  vs two-pass(gemm+ew)~=%.4f ms  -> saves %.1f%%\n",
                "timing", seg_fused, seg_two, (1.0 - seg_fused / seg_two) * 100);
         csv << "B_epilogue,timing_fused," << M << "," << N << "," << K << ","
             << std::fixed << std::setprecision(4) << seg_fused << ",,,\n";
@@ -193,7 +188,7 @@ int main() {
         cudaFree(A); cudaFree(B); cudaFree(C); cudaFree(bias); cudaFree(ref);
     }
 
-    // ══ C. split-K(1024²×8192:tall-K,CTA 数只有 8×8=64 < 128 SM) ══
+    // == C. Split-K (1024^2 x 8192: tall-K, only 8x8=64 CTAs < 128 SMs) ==
     {
         const int M = 1024, N = 1024, K = 8192;
         std::vector<half> hA, hB; gen(hA, size_t(M) * K); gen(hB, size_t(K) * N);
@@ -201,7 +196,7 @@ int main() {
         float* Ws;
         cudaMalloc(&A, hA.size() * 2); cudaMalloc(&B, hB.size() * 2);
         cudaMalloc(&C, size_t(M) * N * 2); cudaMalloc(&Ref, size_t(M) * N * 2);
-        cudaMalloc(&Ws, size_t(8) * M * N * 4);      // 最多 split=8
+        cudaMalloc(&Ws, size_t(8) * M * N * 4);      // Up to split=8
         cudaMemcpy(A, hA.data(), hA.size() * 2, cudaMemcpyHostToDevice);
         cudaMemcpy(B, hB.data(), hB.size() * 2, cudaMemcpyHostToDevice);
         gemm_cublas(A, B, Ref, M, N, K); cudaDeviceSynchronize();
@@ -213,7 +208,7 @@ int main() {
         const double flops = 2.0 * M * N * K;
 
         double ms1 = bench_ms(gemm_v6, A, B, C, M, N, K, iters);
-        printf("C %-10s %9.4f ms  %7.1f TFLOPS  (CTA=64, 无 split)\n",
+        printf("C %-10s %9.4f ms  %7.1f TFLOPS  (CTA=64, no split)\n",
                "split=1", ms1, flops / (ms1 / 1e3) / 1e12);
         csv << "C_splitk,split1," << M << "," << N << "," << K << ","
             << std::fixed << std::setprecision(4) << ms1 << ","

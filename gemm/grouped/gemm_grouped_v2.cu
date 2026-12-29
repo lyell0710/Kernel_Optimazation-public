@@ -1,8 +1,5 @@
-// 单 GPU MoE 变长分组 GEMM，sm_89 (4090) / sm_90 (H100)。
-// 按专家打包 X[R,2048]，权重 W[60,1408,2048]，逐专家计算 Y_e = X_e @ W_e^T。
-// 三者均为连续行主序 FP16，基址 16 B 对齐；Tensor Core 用 FP32 累加。
-// GPU 表 tasks[Q] 每项 16 B，设备 int32 标量给出 Q。短序列关注空块和
-// M 尾部利用率，长序列用 cp.async 三缓冲重叠全局访存与矩阵计算。
+// Variable-length MoE Grouped GEMM v2 (64x128x32, 3-stage cp.async, half2 epilogue).
+// Halves A reload traffic along N (11 N-tiles vs 22 in v1) and fits 2 CTAs/SM in 90 KiB SMEM.
 #include "gemm_grouped.h"
 #include <climits>
 
@@ -24,14 +21,12 @@ static_assert(K == 2048 && N == 1408 && N % BN == 0 && kNTilesV2 == 11);
 static_assert(kAlignElems * sizeof(half) == 16 && BM * BK == kThreads * kAlignElems);
 static_assert(kThreads / 32 == (BM / 32) * (BN / 32));
 
-// 1. 分块与复用
-// vs v1 (64x64x32 2-stage 75.5T): 同一块 A 供 4 列 warp 复用，N 从 22 块降到 11 块。
-// 每行填充 8 个 half，8 行的同列 16 B 片段落在不同 bank 组。
+// 1. Wide 64x128 tile reuses A across 4 warp columns; +8 half padding eliminates bank conflicts.
 struct alignas(16) SharedTilesV2 {
     half a[STAGES][BM][A_LDM];
     half b[STAGES][BN][B_LDM];
 };
-// 两个 CTA 的静态共享内存共 90 KiB，适配 sm_89 的 100 KiB/SM。
+// 2 CTAs use 90 KiB static SMEM, fitting sm_89's 100 KiB/SM limit.
 static_assert(sizeof(SharedTilesV2) == 46080);
 
 __device__ __forceinline__ unsigned smem_addr(const half* p) {
@@ -45,7 +40,7 @@ __device__ __forceinline__ void copy16(half* dst, const half* src, int bytes) {
 
 __device__ __forceinline__ void prefetch(
     SharedTilesV2& tiles, int stage, const half* x, const half* w, int k0, int rows) {
-    // 每线程沿 K 搬一段 A 和两段 B，尾行用合法源地址和零字节长度补零。
+    // Each thread copies 1 A vector + 2 B vectors; tail rows zero-fill via src-size=0.
     const int row = threadIdx.x / (BK / kAlignElems);
     const int k = threadIdx.x % (BK / kAlignElems) * kAlignElems;
     const bool valid = row < rows;
@@ -59,9 +54,7 @@ __device__ __forceinline__ void prefetch(
     asm volatile("cp.async.commit_group;" ::: "memory");
 }
 
-// warp 在 CTA 内按 2x4 排列，每个 warp 算 32x32，即 2x4 个 m16n8。
-// x4 的四组 8 lane 依次提供 A 左上、左下、右上、右下 8x8 子块。
-// W 按 NxK 存储，x2 沿 K 直接加载两个 8x8 子块，组成列主序的 W^T 片段。
+// 2x4 warps/CTA, each warp computes 32x32 (2x4 m16n8 tiles); W stored [N, K] loads as col-major W^T.
 __device__ __forceinline__ void compute_stage(
     const SharedTilesV2& tiles, int stage, int wm, int wn, int lane,
     float (&acc)[2][4][4]) {
@@ -108,8 +101,7 @@ __device__ __forceinline__ void run_tile(
     w += static_cast<size_t>(task.expert_id) * N * K + static_cast<size_t>(n0) * K;
     y += static_cast<size_t>(task.row_start) * N;
 
-    // 2. 三阶段流水线。进入每轮时已提交当前组和存在的下一组。
-    // wait_group 1 保证当前组就绪，最后一轮用 0 排空所有异步拷贝。
+    // 2. 3-stage cp.async pipeline (single __syncthreads per step).
     float acc[2][4][4] = {};
     prefetch(tiles, 0, x, w, 0, task.valid_rows);
     prefetch(tiles, 1, x, w, BK, task.valid_rows);
@@ -121,7 +113,7 @@ __device__ __forceinline__ void run_tile(
         } else {
             asm volatile("cp.async.wait_group 0;" ::: "memory");
         }
-        // step+2 与 step-1 共用槽位。屏障同时保证当前层可见、上一层已读完。
+        // Single barrier ensures current stage is ready and (step-1) slot is safe to refill.
         __syncthreads();
         if (step + 2 < steps) {
             prefetch(tiles, (step + 2) % STAGES, x, w, (step + 2) * BK, task.valid_rows);
@@ -129,7 +121,7 @@ __device__ __forceinline__ void run_tile(
         compute_stage(tiles, step % STAGES, wm, wn, lane, acc);
     }
 
-    // 3. 向量写回。每个 lane 的两对累加器对应相隔 8 行的同一偶数列对。
+    // 3. Vectorized half2 epilogue store.
     #pragma unroll
     for (int i = 0; i < 2; ++i) {
         const int local_m0 = wm + 16 * i + lane / 4;
@@ -150,8 +142,7 @@ __device__ __forceinline__ void run_tile(
     }
 }
 
-// blockIdx.x 查表得到 expert_id 和全局 M 起点，blockIdx.y 选 N 块。
-// Tight 用精确 grid.x，编译期移除 Q 读取和空块判断。
+// StaticGrid=true filters blockIdx.x >= *q on GPU; Tight (false) launches exact Q.
 template <bool StaticGrid>
 __global__ void grid_gemm_v2(const half* x, const half* w, half* y,
                           const GroupedTaskItem* tasks, const int32_t* q) {
@@ -164,10 +155,10 @@ __global__ void persistent_gemm_v2(const half* x, const half* w, half* y,
                                 const GroupedTaskItem* tasks, const int32_t* q) {
     __shared__ SharedTilesV2 tiles;
     const int64_t work = static_cast<int64_t>(*q) * kNTilesV2;
-    // N 连续展开，同一 M 块的工作单元共享 X。整个 CTA 以相同步长换任务。
+    // Grid-stride over flattened (task, n_tile) pairs with N inner-most for X reuse.
     for (int64_t id = blockIdx.x; id < work; id += gridDim.x) {
         run_tile(tiles, x, w, y, tasks[id / kNTilesV2], id % kNTilesV2);
-        __syncthreads();  // 所有线程结束当前任务写回后，才允许重用三缓冲。
+        __syncthreads();  // Guard 3-stage SMEM reuse before next persistent tile.
     }
 }
 

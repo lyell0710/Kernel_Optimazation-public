@@ -2,40 +2,36 @@
 #include <cuda_pipeline.h>
 #include "gemm_common.h"
 // ============================================================================
-// v5 · mma PTX + ldmatrix + smem 错位(padding) 重写 v4 的微内核。
-// 问题:v4 用 wmma API,固定布局不暴露地址计算 → 无法 swizzle;smem 读的
-// bank 布局被 wmma 隐式决定,计数器实测 gemm v4 smem 冲突波前占 77.1%
-// (EXP-K07《NCU 计数器闭环》),这正是「swizzle 能消除该瓶颈」这条红线的对象。
-// 算法:tile 尺寸完全对齐 v4(128x128,8 warp 2x4,每 warp 64x32,BK=32),
-// 只换微内核——wmma::load_matrix_sync → ldmatrix,wmma::mma_sync →
-// mma.sync.aligned.m16n8k16。这是「控制变量」:tile/流水/写回全不动,差异
-// 只剩指令世代 + smem 布局控制权。
-// 布局(m16n8k16 的 fragment 映射,PTX ISA §9.7.15.5.8):
-//   groupID = %laneid >> 2, t = %laneid % 4。
-//   A(16x16 f16, row-major) 4 个 .b32:a0=A[g][2t], a1=A[g+8][2t],
-//   a2=A[g][2t+8], a3=A[g+8][2t+8]。
-//   B(16x8 f16, col-major 语义) 2 个 .b32:b0=B[2t][g], b1=B[2t+8][g]。
-//   C(16x8 f32) 4 个:c0=D[g][2t], c1=D[g+8][2t], c2=D[g][2t+1],
-//   c3=D[g+8][2t+1]。
-// ldmatrix 的 8x8 加载布局恰好 = mma 的 A fragment 布局(同一 ISA 定义),
-// 故「ldmatrix.x4 加载 A 的 4 个 8x8 → 直接当 a0..a3 喂 mma」零拷贝。
-// B 用 ldmatrix.x4.trans 从 row-major B_s 转置加载,结果恰好 = b0/b1。
-// smem 错位:A_s 行宽 32→40、B_s 行宽 128→136(各 +8 half = +16B),
-// ldmatrix 的 8 行读取由此错开 bank(padding 消冲突;真正的 XOR swizzle
-// 是下一步增量,见文件尾「未做」)。
-// 契约:M,N % 128 == 0 且 K % 32 == 0(同 v4)。
+// v5: Inline PTX mma.sync.m16n8k16 + ldmatrix + SMEM row padding.
+//
+// Motivation: Replacing opaque wmma fragments with ldmatrix + PTX mma.sync gives
+// explicit shared-memory address control, eliminating the 77.1% shared-memory
+// bank-conflict wavefront overhead observed in the wmma baseline under NCU.
+//
+// Tile geometry: 128x128 CTA tile, 8 warps (2x4), 64x32 per warp, BK=32,
+// 2-stage cp.async pipeline.
+//
+// PTX ISA m16n8k16 fragment layout (g = lane >> 2, t = lane & 3):
+//   A (16x16 f16, row-major, 4x .b32): a0=A[g][2t], a1=A[g+8][2t],
+//     a2=A[g][2t+8], a3=A[g+8][2t+8].
+//   B (16x8 f16, col-major, 2x .b32):  b0=B[2t][g], b1=B[2t+8][g].
+//   C (16x8 f32, 4 regs):              c0=D[g][2t], c1=D[g+8][2t],
+//     c2=D[g][2t+1], c3=D[g+8][2t+1].
+//
+// SMEM padding (+8 half = +16B per row: A_LDM=40, B_LDM=136) staggers bank
+// indices across the 8 rows loaded by ldmatrix.
+// Contract: M, N % 128 == 0 and K % 32 == 0.
 // ============================================================================
 using namespace nvcuda;
 constexpr int BM = 128, BN = 128, BK = 32;
-constexpr int A_LDM = 40, B_LDM = 136;   // 32+8 / 128+8 的 smem 行宽(half)
+constexpr int A_LDM = 40, B_LDM = 136;   // Padded SMEM row strides (32+8 / 128+8 halfs)
 
-// 一个 warp 的 fragment 常量(64x32 = 4 m16 x 4 n8,16 个 mma/ k-step)。
+// Per-warp fragment counts (64x32 = 4x m16 by 4x n8 -> 16 MMAs per k-step).
 constexpr int FRAG_M = 4, FRAG_N = 4;
 
-// ---- 微内核原语 -----------------------------------------------------------
-// ldmatrix.x4 加载 4 个 8x8(row-major A),结果 = mma 的 a0..a3。
-// 4 个块:a0=行0-7列0-7,a1=行8-15列0-7,a2=行0-7列8-15,a3=行8-15列8-15。
-// 块 g(lane>>3)的行偏移 = (g&1)*8、列偏移 = (g>>1)*8。
+// ---- Micro-kernel primitives ----------------------------------------------
+// ldmatrix.x4 loads four 8x8 row-major A tiles directly into mma registers a0..a3.
+// Sub-tile g (lane >> 3) has row offset (g & 1) * 8 and col offset (g >> 1) * 8.
 __device__ __forceinline__ void ldmatrix_a4(uint32_t a[4], const half* As,
                                             int row, int col) {
     int lane = threadIdx.x & 31;
@@ -46,12 +42,12 @@ __device__ __forceinline__ void ldmatrix_a4(uint32_t a[4], const half* As,
                  : "=r"(a[0]), "=r"(a[1]), "=r"(a[2]), "=r"(a[3]) : "r"(s));
 }
 
-// ldmatrix.x4.trans 从 row-major B_s 转置加载 4 个 8x8,得 2 个 n8 的 b0/b1。
-// 返回寄存器顺序:{n0_b0, n0_b1, n1_b0, n1_b1}。
+// ldmatrix.x4.trans transposes four 8x8 tiles from row-major Bs into two n8 pairs:
+// output register order = {n0_b0, n0_b1, n1_b0, n1_b1}.
 __device__ __forceinline__ void ldmatrix_b4_trans(uint32_t b[4], const half* Bs,
                                                   int krow, int ncol) {
     int lane = threadIdx.x & 31;
-    int r = lane & 7, g = lane >> 3;   // 块 g:K 半块 = g&1,N 偏移 = g>>1
+    int r = lane & 7, g = lane >> 3;   // Sub-tile g: K half = g & 1, N offset = g >> 1
     const half* addr = &Bs[(krow + (g & 1) * 8 + r) * B_LDM + ncol + (g >> 1) * 8];
     uint32_t s = (uint32_t)__cvta_generic_to_shared(addr);
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 "
@@ -59,7 +55,7 @@ __device__ __forceinline__ void ldmatrix_b4_trans(uint32_t b[4], const half* Bs,
                  : "=r"(b[0]), "=r"(b[1]), "=r"(b[2]), "=r"(b[3]) : "r"(s));
 }
 
-// mma.sync.aligned.m16n8k16:f32 累加,f16 A/B。
+// mma.sync.aligned.m16n8k16: FP32 accumulation with FP16 A/B operands.
 __device__ __forceinline__ void mma_m16n8k16(float c[4], const uint32_t a[4],
                                              const uint32_t b[2]) {
     asm volatile(
@@ -69,7 +65,7 @@ __device__ __forceinline__ void mma_m16n8k16(float c[4], const uint32_t a[4],
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
 }
 
-// ---- cp.async 协同预取(同 v4,padding 行宽) ---------------------------------
+// ---- Cooperative cp.async prefetch with padded SMEM strides ---------------
 __device__ __forceinline__ void load_tile_async5(
     half (*As)[A_LDM], half (*Bs)[B_LDM],
     const half* A, const half* B, int N, int K,
@@ -87,13 +83,13 @@ __device__ __forceinline__ void load_tile_async5(
 
 __global__ void gemm_v5_kernel(const half* A, const half* B, half* C,
                                int M, int N, int K) {
-    __shared__ half As[2][BM][A_LDM], Bs[2][BK][B_LDM];   // 双缓冲 20+17=37KB
+    __shared__ half As[2][BM][A_LDM], Bs[2][BK][B_LDM];   // Double-buffered: 20 + 17 = 37 KB
     const int warp_id = threadIdx.x / 32;
-    const int wr = warp_id / 4, wc = warp_id % 4;   // warp tile 64x32(同 v4)
+    const int wr = warp_id / 4, wc = warp_id % 4;   // 64x32 warp tile
     const int bm = blockIdx.y * BM, bn = blockIdx.x * BN;
     const int lane = threadIdx.x & 31;
 
-    // 16 个 accumulator(4x4),fp32 常驻整个 kernel 生命周期。
+    // 16 FP32 accumulators (4x4), resident in registers for the full K loop.
     float acc[FRAG_M][FRAG_N][4];
     #pragma unroll
     for (int m = 0; m < FRAG_M; ++m)
@@ -133,9 +129,8 @@ __global__ void gemm_v5_kernel(const half* A, const half* B, half* C,
         __syncthreads();
         p ^= 1;
     }
-    // 写回:mma D fragment 布局(实测验证,见 mma_test):
-    //   c0=D[g][2t]  c1=D[g][2t+1]  c2=D[g+8][2t]  c3=D[g+8][2t+1]
-    // 即 c0/c1 是同一 M 行的相邻 N 列,c2/c3 是 M+8 行的相邻 N 列。
+    // Epilogue writeback matching mma.sync D fragment coordinates:
+    //   c0=D[g][2t], c1=D[g][2t+1], c2=D[g+8][2t], c3=D[g+8][2t+1].
     const int g = lane >> 2, t = lane & 3;
     #pragma unroll
     for (int m = 0; m < FRAG_M; ++m)

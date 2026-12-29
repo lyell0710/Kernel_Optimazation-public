@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 344" width="960" height="344">
+  <defs>
+    <style>
+      .title { font: 700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0F172A; }
+      .subtitle { font: 500 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #475569; }
+      .card-title { font: 700 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0F172A; }
+      .body { font: 500 10.8px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #475569; }
+      .mono { font: 600 10.4px "SFMono-Regular", Menlo, Consolas, monospace; fill: #0F172A; }
+      .tag { font: 700 9.6px "SFMono-Regular", Menlo, Consolas, monospace; }
+      .kpi { font: 600 11px "SFMono-Regular", Menlo, Consolas, monospace; fill: #F8FAFC; }
+      .kpi-hi { font: 700 11px "SFMono-Regular", Menlo, Consolas, monospace; fill: #60A5FA; }
+    </style>
+    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#64748B" />
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1D4ED8" />
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#15803D" />
+    </marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="959" height="343" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
+
+  <text x="24" y="32" class="title">Zero-D2H Variable-Length MoE Grouped GEMM — Shared GPU Table &amp; 3-Gen Regime Map</text>
+  <text x="24" y="50" class="subtitle">Single GPU exclusive-scan table drives both CUDA (v1–v3) and Triton kernels with zero host sync (CUDA Graph capturable)</text>
+
+  <!-- Step 1 -->
+  <rect x="24" y="68" width="222" height="218" rx="9" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.3"/>
+  <rect x="34" y="78" width="128" height="18" rx="4" fill="#1D4ED8"/>
+  <text x="41" y="90.5" class="tag" fill="#FFFFFF">1. GPU TASK TABLE</text>
+  <text x="34" y="116" class="card-title">Zero-D2H Exclusive Scan</text>
+  <text x="34" y="137" class="mono">build_grouped_task_table</text>
+  <text x="34" y="155" class="body">Single CTA · 2.27 µs/layer</text>
+  <rect x="34" y="170" width="202" height="102" rx="6" fill="#FFFFFF" stroke="#93C5FD"/>
+  <text x="43" y="188" class="tag" fill="#1D4ED8">TIGHT UPPER BOUND</text>
+  <text x="43" y="208" class="mono">Q ≤ ⌈R / BM⌉ + E − 1</text>
+  <text x="43" y="227" class="body">Static buffer · zero D2H</text>
+  <text x="43" y="244" class="body">4096/4096 CPU bounds PASS</text>
+  <text x="43" y="261" class="body">(expert_id, row0, rows)</text>
+
+  <line x1="246" y1="177" x2="270" y2="177" stroke="#1D4ED8" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+
+  <!-- Step 2 -->
+  <rect x="274" y="68" width="276" height="218" rx="9" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
+  <rect x="284" y="78" width="154" height="18" rx="4" fill="#E2E8F0"/>
+  <text x="291" y="90.5" class="tag" fill="#475569">2. SHARED ABI CONTRACT</text>
+  <rect x="284" y="108" width="256" height="78" rx="7" fill="#F0FDF4" stroke="#86EFAC"/>
+  <text x="294" y="127" class="card-title">CUDA v1→v3 (mma.sync)</text>
+  <text x="294" y="145" class="body">Static / Tight / Persistent (SM×2)</text>
+  <text x="294" y="163" class="mono" fill="#15803D">v3 Fused SwiGLU: −25 to −35%</text>
+  <text x="294" y="178" class="body">0 bytes spill · memcheck 0 errors</text>
+  <rect x="284" y="196" width="256" height="78" rx="7" fill="#F5F3FF" stroke="#C4B5FD"/>
+  <text x="294" y="215" class="card-title">Shared-Table Triton MoE</text>
+  <text x="294" y="233" class="body">Identical table + 26L FusedMoEBlock</text>
+  <text x="294" y="251" class="mono" fill="#6D28D9">H100 Triton: 250.9T (2.00×)</text>
+  <text x="294" y="266" class="body">vs PyTorch 2.14.1 _grouped_mm</text>
+
+  <line x1="550" y1="177" x2="574" y2="177" stroke="#15803D" stroke-width="1.8" marker-end="url(#arr-green)"/>
+
+  <!-- Step 3 -->
+  <rect x="578" y="68" width="358" height="218" rx="9" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.3"/>
+  <rect x="588" y="78" width="194" height="18" rx="4" fill="#B45309"/>
+  <text x="595" y="90.5" class="tag" fill="#FFFFFF">3. 3-GEN HARDWARE REVERSAL</text>
+  <rect x="588" y="106" width="338" height="44" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="598" y="124" class="mono">Control Arm: Static ≈ Tight (1.00×)</text>
+  <text x="598" y="140" class="body">Refutes idle-CTA overhead on A100 &amp; RTX 4090</text>
+  <rect x="588" y="158" width="164" height="116" rx="6" fill="#FFFFFF" stroke="#86EFAC"/>
+  <text x="597" y="176" class="tag" fill="#15803D">A100 &amp; RTX 4090</text>
+  <text x="597" y="197" class="card-title">Persistent Wins</text>
+  <text x="597" y="216" class="mono" fill="#15803D">1.44× – 1.94×</text>
+  <text x="597" y="235" class="body">Caps 346 MB weight</text>
+  <text x="597" y="250" class="body">L2 thrashing to</text>
+  <text x="597" y="265" class="body">SM×2 active wave</text>
+  <rect x="762" y="158" width="164" height="116" rx="6" fill="#FFFFFF" stroke="#93C5FD"/>
+  <text x="771" y="176" class="tag" fill="#1D4ED8">H100 (3.4 TB/s)</text>
+  <text x="771" y="197" class="card-title">Static / Triton Flip</text>
+  <text x="771" y="216" class="mono" fill="#1D4ED8">126T / 250.9T</text>
+  <text x="771" y="235" class="body">3.4 TB/s HBM3</text>
+  <text x="771" y="250" class="body">absorbs L2 misses;</text>
+  <text x="771" y="265" class="body">Static beats Persist</text>
+
+  <!-- Bottom KPI bar -->
+  <rect x="24" y="302" width="912" height="30" rx="7" fill="#0F172A" stroke="#CBD5E1"/>
+  <text x="38" y="321" class="kpi">DeepSeek-V2-Lite 26L E2E:</text>
+  <text x="218" y="321" class="kpi-hi">144/144 exact match</text>
+  <text x="366" y="321" class="kpi">|  Decode B=1:</text>
+  <text x="476" y="321" class="kpi-hi">4.76× vs HF · CUDA Graph diff=0 · 44× launch drop</text>
+</svg>

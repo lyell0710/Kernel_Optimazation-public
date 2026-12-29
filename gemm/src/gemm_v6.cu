@@ -2,50 +2,38 @@
 #include <cuda_pipeline.h>
 #include "gemm_common.h"
 // ============================================================================
-// v6 · 分层模板化 GEMM(对标 CUTLASS 的设计模式,不是复刻其代码)
+// v6: Layered Policy-Templated Tensor Core GEMM (CUTLASS-inspired hierarchy)
 //
-// 【为什么要这一版】v0–v5 是"逐版递进"的教学梯:每一版把 tile / warp 排布 /
-// 流水深度**硬编码**在 kernel 里。于是"改一个 tile 尺寸"= 改十几处常量,而
-// split-K、epilogue 融合这类**正交能力**无处安放。
-// v6 把 GEMM 拆成三层正交 policy —— CUTLASS 的核心洞察正在于此:
+// Decomposes the GEMM into orthogonal compile-time policies:
+//   1. CTA policy      (CtaTile): BM/BN/BK tile geometry & pipeline STAGES
+//   2. Warp policy     (WarpArr): WARPS_M x WARPS_N tile partitioning
+//   3. Instruction     (helpers): ldmatrix + mma.sync.m16n8k16 primitives
+//   4. Epilogue policy (Epi):     Identity or fused Bias + SiLU
 //
-//   ① CTA 级  (CtaTile)  :BM/BN/BK + 流水级数 STAGES    —— "搬多少、几级流水"
-//   ② warp 级 (WarpArr)  :WARPS_M × WARPS_N 的排布       —— "每个 warp 认领哪块"
-//   ③ 指令级  (原语函数)  :ldmatrix / mma.sync            —— "用什么指令算"
-//   (+) Epilogue policy  :Identity / Bias+SiLU           —— "算完怎么写出"
+// Orthogonal capabilities built on top of the policy hierarchy:
+//   - Deterministic Split-K: partitions K across grid.z into an FP32 workspace
+//     followed by a reduction kernel (avoids non-deterministic FP32 atomicAdd).
+//   - Epilogue Fusion: fuses bias addition + SiLU in registers before store,
+//     saving one full global read/write pass over C.
 //
-// 三层各自独立:换 STAGES 不动 warp 排布;换 epilogue 不动任何一个循环。
-// 这不是"更短或更快的 GEMM",而是"同样的 GEMM,把变化点收进 policy" —— 被问
-// 「你懂 CUTLASS 的分层吗」时,能指着这三个模板参数说清哪一层管什么。
-//
-// 【本版新增的两项正交能力】
-//   1. split-K:M·N 小、K 大时(如 1024²×8192 的 up_proj 形状),M·N/(BM·BN)
-//      个 CTA 喂不满 128 个 SM,而 K 方向是可并行的富矿。做法:grid.z 切 K,
-//      各 CTA 写 fp32 部分和到 workspace,再由 reduce kernel 求和 + epilogue。
-//      **为什么不用 atomicAdd**:fp32 原子加的求和顺序不确定 → 同输入两次跑
-//      不逐位相同,违反本仓 3 轮逐位可比的复现纪律。
-//   2. epilogue 融合:把 bias 加与 SiLU 放进写回段,省掉"再跑一个逐元素 kernel"
-//      所需的**一整轮输出读写**(读 C + 写 C)。
-//
-// 契约:M % BM == 0、N % BN == 0、K % BK == 0(split 时另需 K % (BK*split) == 0)。
+// Contract: M % BM == 0, N % BN == 0, K % BK == 0 (and K % (BK*split) == 0).
 // ============================================================================
 using namespace nvcuda;
 
 __device__ __forceinline__ float silu(float x) { return x / (1.f + __expf(-x)); }
 
-// ── policy 层 ①:CTA tile ────────────────────────────────────────────────────
+// -- Policy Layer 1: CTA tile geometry & pipeline depth ----------------------
 template <int BM_, int BN_, int BK_, int STAGES_>
 struct CtaTile {
     static constexpr int BM = BM_, BN = BN_, BK = BK_, STAGES = STAGES_;
     static_assert(BM % 16 == 0 && BN % 8 == 0 && BK % 16 == 0,
-                  "tile 必须是 mma 形状的整数倍");
-    // smem 行宽 +8 half = +16B 的错位:消 ldmatrix 8 行读取的 bank 冲突
-    // (推导见 v5 文件头;对 BK=32/64 都成立:8 行起始 bank 两两不同)
+                  "CTA tile dimensions must be multiples of the mma.sync shape");
+    // +8 half (+16B) SMEM row padding eliminates 8-row ldmatrix bank conflicts.
     static constexpr int A_LDM = BK + 8;
     static constexpr int B_LDM = BN + 8;
 };
 
-// ── policy 层 ②:warp 排布(每个 warp 认领 CTA tile 的哪一块) ────────────────
+// -- Policy Layer 2: Warp partitioning within the CTA tile -------------------
 template <int WM_, int WN_>
 struct WarpArr {
     static constexpr int WM = WM_, WN = WN_;
@@ -53,11 +41,11 @@ struct WarpArr {
     static constexpr int THREADS = WARPS * 32;
 };
 
-// ── epilogue policy ────────────────────────────────────────────────────────
+// -- Epilogue policy ---------------------------------------------------------
 enum class Epi { Identity, BiasSilu };
 
-// ── policy 层 ③:指令原语(与 v5 逐字相同 —— 指令级 policy 的"实现体") ──────
-// ldmatrix.x4 加载 4 个 8x8(row-major),结果 = mma 的 a0..a3(同一 ISA 定义,零拷贝)
+// -- Policy Layer 3: Instruction primitives (ldmatrix + mma.sync) ------------
+// ldmatrix.x4 loads four 8x8 row-major A sub-tiles directly into mma a0..a3.
 template <class CTA>
 __device__ __forceinline__ void ldmatrix_a4(uint32_t a[4], const half* As,
                                             int row, int col) {
@@ -69,7 +57,7 @@ __device__ __forceinline__ void ldmatrix_a4(uint32_t a[4], const half* As,
                  : "=r"(a[0]), "=r"(a[1]), "=r"(a[2]), "=r"(a[3]) : "r"(s));
 }
 
-// ldmatrix.x4.trans:从 row-major 的 B_s 转置加载,结果恰好 = mma 的 b0/b1
+// ldmatrix.x4.trans transposes four 8x8 tiles from row-major Bs into mma b0/b1.
 template <class CTA>
 __device__ __forceinline__ void ldmatrix_b4_trans(uint32_t b[4], const half* Bs,
                                                   int krow, int ncol) {
@@ -91,13 +79,10 @@ __device__ __forceinline__ void mma_m16n8k16(float c[4], const uint32_t a[4],
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
 }
 
-// cp.async 只发拷贝、**不 commit** —— 把 commit 交给调用方,是为了保证
-// 「每个 k-step 恰好一个 commit 组」这个不变量(理由见下方流水注释)。
-// 【实验开关】COPY_UNROLL=false 的版本单独成一个函数 —— 而不是同一个函数里的分支。
-// 写成 `if (false) { ...loop... }` 时 nvcc 仍会分析那个循环并报
-// `warning #128-D: loop is not reachable`;试过 `if constexpr` 也压不住
-// (因为分派函数里 `return` 之后的循环对另一实例化确实不可达)。
-// 正解:两个**并列**函数各含自己的循环,分派函数里一行循环都没有。
+// Issue cp.async transfers without committing so the caller maintains the
+// invariant of exactly one commit group per k-step (see pipeline note below).
+// Unrolled vs non-unrolled variants are separated into distinct helpers to
+// avoid nvcc warning #128-D (unreachable loop) across template instantiations.
 template <class CTA>
 __device__ __forceinline__ void issue_tile_load_unroll(half (*As)[CTA::A_LDM],
                                                        half (*Bs)[CTA::B_LDM],
@@ -141,15 +126,15 @@ __device__ __forceinline__ void issue_tile_load(half (*As)[CTA::A_LDM],
                                                 const half* __restrict__ B,
                                                 int N, int K, int bm, int bn,
                                                 int k0, int tid, int nthr) {
-    // 【实验开关】COPY_UNROLL=false 时禁止展开拷贝循环 —— 用于验证
-    // 「cp.async 的发射宽度(codegen)是 5% 差异的来源」这一假设(EXP-K11 §8 归因要求)
+    // Controlled ablation toggle: COPY_UNROLL=false isolates cp.async unrolling
+    // codegen impact (16 vs 4 static LDGSTS instructions on RTX 4090).
     if constexpr (COPY_UNROLL)
         issue_tile_load_unroll<CTA>(As, Bs, A, B, N, K, bm, bn, k0, tid, nthr);
     else
         issue_tile_load_no_unroll<CTA>(As, Bs, A, B, N, K, bm, bn, k0, tid, nthr);
 }
 
-// ── 主 kernel ───────────────────────────────────────────────────────────────
+// -- Main Kernel -------------------------------------------------------------
 template <class CTA, class WA, Epi EK, bool SPLITK, bool CONSTWAIT = true,
           bool STATICSMEM = false, bool CONDCOMMIT = false,
           bool COPY_UNROLL = true>
@@ -160,19 +145,17 @@ __global__ void gemm_v6_kernel(const half* __restrict__ A,
                                half* __restrict__ C,
                                int M, int N, int K, int split) {
     constexpr int BM = CTA::BM, BN = CTA::BN, BK = CTA::BK, ST = CTA::STAGES;
-    constexpr int WM = BM / WA::WM;          // 每个 warp 的 M 跨度
-    constexpr int WN = BN / WA::WN;          // 每个 warp 的 N 跨度
-    constexpr int FM = WM / 16, FN = WN / 8; // 该 warp 的 fragment 个数
+    constexpr int WM = BM / WA::WM;          // Per-warp M span
+    constexpr int WN = BN / WA::WN;          // Per-warp N span
+    constexpr int FM = WM / 16, FN = WN / 8; // Per-warp fragment counts
 
-    // 动态 shared memory:静态 smem 上限 48KB,STAGES=3 的 128x128x32 要 55.5KB,
-    // 装不下(实测 ptxas error: uses too much shared data)。CUTLASS 也正是因此
-    // 全程用动态 smem —— 好处是 tile/级数在编译期算完、运行时按需申请,
-    // 不必为"最深的流水"把所有实例都钉死在 48KB 以内。
+    // Dynamic shared memory allows STAGES >= 3 (> 48 KB static SMEM cap, e.g.
+    // 55.5 KB for 128x128x32 s=3) via cudaFuncAttributeMaxDynamicSharedMemorySize.
     extern __shared__ char smem_raw[];
     half* As_all;
     half* Bs_all;
     if constexpr (STATICSMEM) {
-        // 对照臂:静态 smem(只对装得下 48KB 的配置成立,如 STAGES=2)
+        // Control arm: static SMEM (valid only when footprint <= 48 KB, e.g. s=2).
         __shared__ half sAs[ST][BM][CTA::A_LDM];
         __shared__ half sBs[ST][BK][CTA::B_LDM];
         As_all = &sAs[0][0][0];
@@ -181,7 +164,7 @@ __global__ void gemm_v6_kernel(const half* __restrict__ A,
         As_all = reinterpret_cast<half*>(smem_raw);
         Bs_all = As_all + (size_t)ST * BM * CTA::A_LDM;
     }
-    // 每个 stage 在数组里是连续的一段,起址 = s * (该 stage 的元素数)
+    // Each pipeline stage occupies a contiguous slice at offset s * stage_elems.
 
     const int tid = threadIdx.x;
     const int warp = tid / 32;
@@ -195,7 +178,7 @@ __global__ void gemm_v6_kernel(const half* __restrict__ A,
         return reinterpret_cast<half(*)[CTA::B_LDM]>(Bs_all + (size_t)s * BK * CTA::B_LDM);
     };
 
-    const int k_per = K / split;                          // split=1 时即整个 K
+    const int k_per = K / split;                          // Full K when split == 1
     const int k_lo = SPLITK ? blockIdx.z * k_per : 0;
     const int k_hi = SPLITK ? k_lo + k_per : K;
 
@@ -207,48 +190,39 @@ __global__ void gemm_v6_kernel(const half* __restrict__ A,
 #pragma unroll
             for (int e = 0; e < 4; ++e) acc[m][n][e] = 0.f;
 
-    // ── 软件流水:先灌 ST-1 级,之后每轮"算了当前片、补下一片"。
-    // 保证"stage p 在算之前一定就绪"的是 __pipeline_wait_prior(ST-2):它等到
-    // "至多还剩 ST-2 组在飞",即最老的那一组(正是 stage p)完成。
-    //
-    // 【不变量·本版最隐蔽的一个 bug】wait_prior(N) 的语义是"等到只剩最近的 N 组",
-    // 它**依赖 commit 组数恒定**。若尾部因 knext 越界而跳过 commit,在飞组数会掉到
-    // 小于 ST-1,此时 wait_prior(ST-2) 退化成**空操作**,直接读到尚未完成的
-    // cp.async —— 静默错误结果(实测 ST=3 三轮:rel=1.4e-2 / 6.7e-4 / 1.0e-1,不确定)。
-    // 更阴的是 **ST=2 免疫**:那时 wait_prior(0) = 等全部完成,把错误完全掩盖掉,
-    // 于是"改一个 STAGES 就出错"看起来像 tile 参数问题,实际是 commit 计数问题。
-    // 修法:不管有没有数据要搬,每个 k-step 都发一次 __pipeline_commit()。
+    // -- Software pipeline: prime ST-1 stages, then overlap prefetch + compute.
+    // Invariant: __pipeline_wait_prior(N) waits until at most N commit groups
+    // remain in flight. Always issuing __pipeline_commit() on every k-step
+    // (including tail no-op steps) keeps in-flight group counts invariant for
+    // STAGES >= 3 so wait_prior(ST - 1) never returns early on an incomplete stage.
     for (int s = 0; s < ST - 1; ++s) {
         if (k_lo + s * BK < k_hi)
             issue_tile_load<CTA, COPY_UNROLL>(As(s), Bs(s), A, B, N, K, bm, bn, k_lo + s * BK,
                                  tid, WA::THREADS);
-        __pipeline_commit();          // 空提交也要发:见下方不变量
+        __pipeline_commit();          // Always commit to preserve in-flight count
     }
 
     int p = 0;
     for (int k0 = k_lo; k0 < k_hi; k0 += BK) {
-        // 预取放在**等待之前**(与 v5 同序):此时槽 (p+ST-1)%ST 已被上一轮算完
-        // 并在轮末 __syncthreads() 后释放,可以安全覆写;提前发 cp.async 让它在
-        // 本轮的等待与计算期间并行落地 —— 放在算完之后发会少一整轮的隐藏时间。
+        // Prefetch before waiting so the next tile overlaps with wait + MMA.
         const int knext = k0 + (ST - 1) * BK;
         if (knext < k_hi)
             issue_tile_load<CTA, COPY_UNROLL>(As((p + ST - 1) % ST), Bs((p + ST - 1) % ST),
                                  A, B, N, K, bm, bn, knext, tid, WA::THREADS);
         if (!CONDCOMMIT) {
-            __pipeline_commit();      // 恒定提交:组数不变量(见注释)
+            __pipeline_commit();      // Constant commit invariant
         } else if (knext < k_hi) {
-            __pipeline_commit();      // 对照臂:只在真搬了数据时提交(= v5 的写法)
+            __pipeline_commit();      // Control arm: conditional commit (v5 style)
         }
-        // 预取已发,故在飞组数 = ST-1(本轮这个 + 之前 ST-2 个);要等的是最老的
-        // 那个 = 本轮要算的 stage p → 允许留下最近 ST-1 组,即 wait_prior(ST-1)
+        // Wait for the oldest in-flight stage (stage p) before reading SMEM.
         if (CONDCOMMIT) {
-            // 对照臂:提交数会变,故等待数必须跟着变(= v5 的 `k0+BK<K ? 1 : 0`)
+            // Control arm: variable wait count paired with conditional commit.
             const int w = (knext < k_hi) ? (ST - 1) : (ST - 2);
             __pipeline_wait_prior(w);
         } else if (CONSTWAIT) {
-            __pipeline_wait_prior(ST - 1);      // 编译期常量:可发射最优的 wait_group 立即数
+            __pipeline_wait_prior(ST - 1);      // Compile-time immediate wait_group
         } else {
-            // 对照臂:把等待数做成运行期值(模拟 v5 的 `k0+BK<K ? 1 : 0` 三元写法)
+            // Control arm: runtime-valued wait argument.
             const int w = (knext < k_hi) ? (ST - 1) : (ST - 1);
             __pipeline_wait_prior(w);
         }
@@ -272,12 +246,12 @@ __global__ void gemm_v6_kernel(const half* __restrict__ A,
 #pragma unroll
                 for (int n = 0; n < FN; ++n) mma_m16n8k16(acc[m][n], a[m], b[n]);
         }
-        __syncthreads();                                   // 算完才能覆写本 stage
+        __syncthreads();                                   // Finish SMEM reads before overwrite
         p = (p + 1) % ST;
     }
 
-    // ── epilogue:mma D fragment 布局(实测验证,见 v5 的 mma_test) ──
-    //   c0=D[g][2t] c1=D[g][2t+1] c2=D[g+8][2t] c3=D[g+8][2t+1]
+    // -- Epilogue: mma.sync D fragment layout --------------------------------
+    //   c0=D[g][2t], c1=D[g][2t+1], c2=D[g+8][2t], c3=D[g+8][2t+1].
     const int g = (tid & 31) >> 2, t = tid & 3;
 #pragma unroll
     for (int m = 0; m < FM; ++m)
@@ -286,7 +260,7 @@ __global__ void gemm_v6_kernel(const half* __restrict__ A,
             const int r0 = bm + wr * WM + m * 16 + g;
             const int c0 = bn + wc * WN + n * 8 + 2 * t;
             if (SPLITK) {
-                // 部分和 → fp32 workspace,索引与 reduce kernel 约定一致
+                // Write FP32 partial sums to workspace for the reduction pass.
                 float* w0 = &Ws[((size_t)blockIdx.z * M + r0) * N + c0];
                 w0[0] = acc[m][n][0];
                 w0[1] = acc[m][n][1];
@@ -313,9 +287,8 @@ __global__ void gemm_v6_kernel(const half* __restrict__ A,
         }
 }
 
-// split-K 收尾:把 split 份 fp32 部分和加起来、套 epilogue、落 fp16 C。
-// 这是**纯访存**kernel(读 split 次 + 写 1 次),没有计算 —— 所以 split 太大会亏:
-// 收益曲线是"并行度上升"与"多读 (split-1) 遍输出"的对抗,本函数负责量它。
+// Deterministic Split-K reduction: sums `split` FP32 partial buffers,
+// applies the epilogue, and stores FP16 output C (memory-bandwidth bound).
 template <Epi EK>
 __global__ void gemm_v6_splitk_reduce_kernel(const float* __restrict__ Ws,
                                              const half* __restrict__ bias,
@@ -330,9 +303,7 @@ __global__ void gemm_v6_splitk_reduce_kernel(const float* __restrict__ Ws,
     C[i] = __float2half(s);
 }
 
-// ── 宿主端封装 ──────────────────────────────────────────────────────────────
-// 三个具名 policy 组合 = 一个可用 GEMM。这是"分层"最直接的收益:想试别的 tile,
-// 只改这里的模板实参,不碰任何循环体。
+// -- Host-side policy instantiations -----------------------------------------
 using V6_128x128x32 = CtaTile<128, 128, 32, 2>;
 using V6_256x128x32 = CtaTile<256, 128, 32, 2>;
 using V6_128x64x32  = CtaTile<128, 64, 32, 2>;
@@ -344,7 +315,7 @@ static void launch_v6(const half* A, const half* B, const half* bias, half* C,
     constexpr int SMEM = CTA::STAGES * CTA::BM * CTA::A_LDM * 2
                        + CTA::STAGES * CTA::BK * CTA::B_LDM * 2;
     auto kern = gemm_v6_kernel<CTA, WA, EK, false>;
-    // 每个模板实例各自配置一次(static 在模板函数内 = 每实例一份)
+    // Configure dynamic SMEM limit once per template instantiation.
     static bool configured = false;
     if (!configured) {
         cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM);
@@ -354,8 +325,7 @@ static void launch_v6(const half* A, const half* B, const half* bias, half* C,
     kern<<<grid, WA::THREADS, SMEM>>>(A, B, bias, nullptr, C, M, N, K, 1);
 }
 
-// 控制变量臂:除 wait_prior 的实参是常量还是运行期值外,与 gemm_v6 逐字相同。
-// 用途:把 5.0% 的优势归因到具体哪一条结构差异(EXP-K11 §8 要求)。
+// Control arm: runtime wait_prior count (all other code identical to gemm_v6).
 void gemm_v6_runtime_wait(const half* A, const half* B, half* C, int M, int N, int K) {
     using CTA = V6_128x128x32; using W = WarpArr<2, 4>;
     constexpr int SMEM = CTA::STAGES * CTA::BM * CTA::A_LDM * 2
@@ -367,7 +337,7 @@ void gemm_v6_runtime_wait(const half* A, const half* B, half* C, int M, int N, i
     kern<<<grid, W::THREADS, SMEM>>>(A, B, nullptr, nullptr, C, M, N, K, 1);
 }
 
-// 控制变量臂:静态 smem,其余与 gemm_v6 逐字相同(隔离"动态 vs 静态 smem")
+// Control arm: static SMEM allocation (isolates dynamic vs. static SMEM).
 void gemm_v6_static_smem(const half* A, const half* B, half* C, int M, int N, int K) {
     using CTA = V6_128x128x32; using W = WarpArr<2, 4>;
     auto kern = gemm_v6_kernel<CTA, W, Epi::Identity, false, true, true>;
@@ -375,7 +345,7 @@ void gemm_v6_static_smem(const half* A, const half* B, half* C, int M, int N, in
     kern<<<grid, W::THREADS, 0>>>(A, B, nullptr, nullptr, C, M, N, K, 1);
 }
 
-// 控制变量臂:条件提交 + 随之调整的等待数(= v5 的流水纪律),其余逐字相同。
+// Control arm: conditional commit + dynamic wait count (matches v5 pipeline).
 void gemm_v6_cond_commit(const half* A, const half* B, half* C, int M, int N, int K) {
     using CTA = V6_128x128x32; using W = WarpArr<2, 4>;
     auto kern = gemm_v6_kernel<CTA, W, Epi::Identity, false, true, false, true>;
@@ -387,7 +357,7 @@ void gemm_v6_cond_commit(const half* A, const half* B, half* C, int M, int N, in
     kern<<<grid, W::THREADS, SMEM>>>(A, B, nullptr, nullptr, C, M, N, K, 1);
 }
 
-// 控制变量臂:禁止展开 cp.async 拷贝循环(其余逐字相同)
+// Control arm: disable cp.async copy-loop unrolling (isolates LDGSTS width).
 void gemm_v6_nounroll_copy(const half* A, const half* B, half* C, int M, int N, int K) {
     using CTA = V6_128x128x32; using W = WarpArr<2, 4>;
     auto kern = gemm_v6_kernel<CTA, W, Epi::Identity, false, true, false, false, false>;
@@ -403,33 +373,29 @@ void gemm_v6(const half* A, const half* B, half* C, int M, int N, int K) {
     launch_v6<V6_128x128x32, WarpArr<2, 4>, Epi::Identity>(A, B, nullptr, C, M, N, K);
 }
 
-// 控制变量臂(EXP-K13 §1b 的归因用):把 CTA tile 从 128x128 降到 64x64,
-// **其余逐字相同**(同一份分层模板、同一套 mma.sync + cp.async)。
-// 目的:隔离"tile 几何 / 算术强度"这一项。
-//   本臂 AI = 2*64*64*32 / ((64+64)*32*2) = 32 FLOP/B —— 与 v7(wgmma) 的 tile 几何一致。
-// 判据:若本臂也≈69 TFLOPS,说明 v7 的 4.1x 降速来自 tile 而非 wgmma;
-//       若本臂明显更高,则 v7 的 wgmma 用法有问题。
+// Control arm: 64x64x32 CTA tile (AI = 32 FLOP/B) to isolate tile geometry vs.
+// narrow WGMMA instruction overhead on Hopper.
 void gemm_v6_tile64(const half* A, const half* B, half* C, int M, int N, int K) {
     launch_v6<CtaTile<64, 64, 32, 2>, WarpArr<2, 2>, Epi::Identity>(A, B, nullptr, C, M, N, K);
 }
 
-// 同 tile、只是换了 warp 排布(2x4 → 1x8:每 warp 128x16)——证明第②层可独立替换
+// Alternate warp layout (2x4 -> 1x8) verifying policy layer 2 orthogonality.
 void gemm_v6_warp1x8(const half* A, const half* B, half* C, int M, int N, int K) {
     launch_v6<V6_128x128x32, WarpArr<1, 8>, Epi::Identity>(A, B, nullptr, C, M, N, K);
 }
 
-// 同 policy、只改 STAGES(2 → 3)——证明第①层可独立替换
+// 3-stage pipeline (STAGES 2 -> 3) verifying policy layer 1 orthogonality.
 void gemm_v6_stages3(const half* A, const half* B, half* C, int M, int N, int K) {
     launch_v6<V6_128x128x32s3, WarpArr<2, 4>, Epi::Identity>(A, B, nullptr, C, M, N, K);
 }
 
-// epilogue 融合版(bias 加 + SiLU)
+// Fused epilogue (bias + SiLU).
 void gemm_v6_bias_silu(const half* A, const half* B, const half* bias, half* C,
                        int M, int N, int K) {
     launch_v6<V6_128x128x32, WarpArr<2, 4>, Epi::BiasSilu>(A, B, bias, C, M, N, K);
 }
 
-// split-K 版(M·N 小 + K 大时使用;Ws 需 split×M×N 个 fp32)
+// Deterministic Split-K (for small M*N and large K; Ws requires split*M*N FP32).
 void gemm_v6_splitk(const half* A, const half* B, float* Ws, half* C,
                     int M, int N, int K, int split) {
     using CTA = V6_128x128x32;

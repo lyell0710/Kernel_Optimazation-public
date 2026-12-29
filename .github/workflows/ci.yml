@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Host Unit Tests, Schema & Repo Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile & run Hopper v8 host unit tests (C++17)
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra gemm/hopper_v8/test_hopper_v8_host.cpp -o /tmp/test_v8
+          /tmp/test_v8
+
+      - name: Compile & run MoE Grouped GEMM exhaustive CPU bounds (4096/4096)
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra gemm/grouped/test_grouped_cpu_bounds.cpp -o /tmp/test_moe
+          /tmp/test_moe
+
+      - name: Python syntax check (py_compile)
+        run: |
+          python3 -m py_compile $(find gemm scripts -name '*.py' | sort)
+
+      - name: Validate frozen benchmark CSVs, Markdown links & repo hygiene
+        run: |
+          python3 - <<'PY'
+          import csv, os, re, sys
+
+          # 1. Verify frozen benchmark CSVs exist & are non-empty
+          required_csvs = [
+              "results/h100_final/hopper_v8/results.csv",
+              "results/h100_final/h100_boost_and_fp8/power_trace_v8d.csv",
+              "results/h100_final/h100_moe_sm90/results.csv",
+              "results/a100_closure/cudagraph_bench.csv",
+              "results/a100_closure/industrial_fused_moe_compare.csv",
+              "results/a100_e2e/e2e_bench.csv",
+              "results/rtx4090_v2_full/results.csv",
+              "results/ada_gemm_v6/ada_v6_gemm_5rounds.csv",
+          ]
+          for rel in required_csvs:
+              assert os.path.isfile(rel), f"Missing required CSV: {rel}"
+              with open(rel, encoding="utf-8") as f:
+                  rows = [r for r in csv.reader(f) if r and not r[0].startswith("#")]
+              assert len(rows) >= 2, f"Empty CSV: {rel}"
+          print(f"CSV check PASS ({len(required_csvs)} frozen datasets)")
+
+          # 2. Verify all relative Markdown links resolve
+          md_files = [
+              "README.md",
+              "showcase/README.md",
+              "gemm/hopper_v8/README.md",
+              "gemm/grouped/README.md",
+          ]
+          bad_links = []
+          for rel in md_files:
+              txt = open(rel, encoding="utf-8").read()
+              for m in re.finditer(r'!?\[[^\]]*\]\(([^)]+)\)|src="([^"]+)"|srcset="([^"]+)"', txt):
+                  target = (m.group(1) or m.group(2) or m.group(3)).strip()
+                  if target.startswith(("http://", "https://", "#", "mailto:")):
+                      continue
+                  t_path = target.split("#")[0]
+                  resolved = os.path.normpath(os.path.join(os.path.dirname(rel), t_path))
+                  if not os.path.exists(resolved):
+                      bad_links.append((rel, target, resolved))
+          assert not bad_links, f"Broken links: {bad_links}"
+          print(f"Markdown link check PASS ({len(md_files)} docs)")
+
+          # 3. Verify zero private path leaks & zero internal draft markers across repo
+          leak_re = re.compile(r"/Users/[A-Za-z0-9._-]+|/models/[A-Za-z0-9._-]+|/work/[A-Za-z0-9._-]+")
+          cjk_re = re.compile(r"[\u4e00-\u9fff]")
+          exp_re = re.compile(r"\bEXP-[KT]\d+\b")
+          code_exts = (".cu", ".cuh", ".inc", ".h", ".hpp", ".cpp", ".py", ".sh")
+          issues = []
+          for dp, dns, fns in os.walk("."):
+              dns[:] = [d for d in dns if d not in (".git", ".github")]
+              for fn in fns:
+                  p = os.path.join(dp, fn)
+                  rel = os.path.relpath(p, ".")
+                  if fn.endswith(code_exts + (".md", ".txt", ".yml", ".json", ".csv")):
+                      txt = open(p, encoding="utf-8", errors="ignore").read()
+                      if leak_re.search(txt):
+                          issues.append(f"LEAK in {rel}")
+                      if fn.endswith(code_exts + (".md",)):
+                          if cjk_re.search(txt):
+                              issues.append(f"CJK in {rel}")
+                      if fn.endswith(code_exts + (".md", ".csv")):
+                          if exp_re.search(txt):
+                              issues.append(f"INTERNAL_EXP_ID in {rel}")
+          assert not issues, f"Hygiene violations: {issues}"
+          print("Hygiene check PASS (0 leaks, 0 CJK, 0 internal EXP IDs)")
+          PY

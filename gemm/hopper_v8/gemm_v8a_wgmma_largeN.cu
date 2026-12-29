@@ -1,9 +1,9 @@
 // nvcc -O3 -std=c++17 -gencode arch=compute_90a,code=sm_90a gemm_v8a_wgmma_largeN.cu -lcublas -o v8a
 // Run ./v8a [square dimension] [warpgroup N] [warpgroups per CTA].
 // vs v6 (mma.sync 35.9%) / vs v7 (m64n8k16 8.7%):
-// 1. 瓶颈：v6 需要各 warp 搬运寄存器片段，v7 覆盖 128 列要发射 16 条窄指令。
-// 2. 方案：128 线程直接从共享内存取两个 K 连续的矩阵，一条宽指令覆盖 128 或 256 列。
-// 3. 代价与验证：每线程占用 N/2 个累加寄存器，双组共享 B。用同进程实测检查吞吐与误差。
+// 1. Bottleneck: v6 requires per-warp register loads; v7 issues 16 narrow instructions for N=128.
+// 2. Design: 128 threads read K-major SMEM operands directly via one wide m64n128/256k16 WGMMA.
+// 3. Trade-off & Gate: N/2 FP32 accumulators per thread, shared B across 2 warpgroups, live cuBLAS paired check.
 #include "hopper_v8_contract.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
@@ -26,12 +26,10 @@ constexpr int Stages = 3;
 constexpr int Atom = kSmemSwizzleAlignBytes;
 static_assert(BK * sizeof(Half) * 8 == Atom && kAlignHalfs == 8);
 
-// 1. 坐标：每行 64 half = 128 B，每 8 行重置 XOR 相位。子步 s 从第 0 行
-//    第 16*s 个 half 起读，字节地址 addr = tile_base + 32*s。
-// 2. 编码：bits [13:0] = addr/16，bits [29:16] = LBO/16 = 1（K-major
-//    128B swizzle 隐含 leading 步长），bits [45:32] = SBO/16 = 8*128/16 = 64。
-//    bits [51:49] = (tile_base/128)%8 = 0，bits [63:62] = 1 表示 128B。
-// 3. 边界：保留位 [15:14],[31:30],[48:46],[61:52] 全零。逐步重编码避免进位。
+// 1. Layout: 64 halfs (128 B) per row, XOR phase repeats every 8 rows; step s starts at tile_base + 32*s.
+// 2. Descriptor: [13:0]=addr/16, [29:16]=LBO/16=1 (implicit 128B K-major), [45:32]=SBO/16=64,
+//    [51:49]=base_offset=0, [63:62]=1 (128B swizzle mode).
+// 3. Bounds: reserved bits zeroed; re-encode per step to avoid carry overflow.
 __device__ __forceinline__ uint64_t descriptor(const Half* tile, int step) {
     const uint32_t addr = __cvta_generic_to_shared(tile + step * 16);
     return encode_gmma_desc(addr, kAlignBytes, Atom, GmmaSwizzle::k128B);
@@ -131,9 +129,9 @@ __device__ __forceinline__ void mma(float (&acc)[N / 2], uint64_t a, uint64_t b)
     }
 }
 
-// 1. 每线程搬运一个 16B 向量，32 个连续线程覆盖四行。全局地址保持连续。
-// 2. 共享地址在每行内按 chunk XOR (row & 7) 置换，恰好匹配描述符。
-// 3. 仅接受完整 tile，两个操作数的起点、行距和每次搬运都保持 16B 对齐。
+// 1. Coalesced 16B vectorized global load (32 threads cover 4 rows).
+// 2. Swizzled SMEM destination applies chunk XOR (row & 7) matching the WGMMA descriptor.
+// 3. Full-tile contract: base pointers, strides, and vector accesses are 16B aligned.
 template<int Rows, int Threads>
 __device__ __forceinline__ void copy_tile(Half* dst, const Half* src, int stride) {
     static_assert(Rows * BK % (Threads * kAlignHalfs) == 0);
@@ -182,9 +180,9 @@ __global__ void gemm(const Half* __restrict__ a, const Half* __restrict__ b,
     b += col * k;
     float acc[N / 2] = {};
 
-    // 1. 预填两组，每组含一个 K tile 的 A 和 B，第三槽留给下一次预取。
-    // 2. 等最老组并跨 warp 同步，计算时允许后两组拷贝在途。每四条 MMA 提交一次。
-    // 3. wait_group 0 确保本组读完，再用 CTA 屏障保护另一组仍在读的 B。
+    // 1. Prime 2 pipeline stages (A + B per K-tile), keeping the 3rd slot for next prefetch.
+    // 2. Wait on oldest stage + CTA sync while overlapping 2 in-flight copies; commit 4 WGMMAs/group.
+    // 3. wgmma.wait_group 0 drains reads before __syncthreads protects shared B from overwrite.
     #pragma unroll
     for (int t = 0; t < Stages - 1; ++t)
         issue<M, N, Threads>(ring + t * StageSize, a, b, k, t);
@@ -208,9 +206,9 @@ __global__ void gemm(const Half* __restrict__ a, const Half* __restrict__ b,
         __syncthreads();
     }
 
-    // 1. 每个 warp 负责 16 行，每四个 lane 合作写两行的 8 列。
-    // 2. 每个 8 列分块的四个寄存器依次为上行两列、下行两列，行差 8。
-    // 3. 仅在完整 K 累加后做一次 RN 舍入，偶数列保证 half2 写回对齐。
+    // 1. Each warp owns 16 rows; 4 lanes collaboratively store 8 cols across two rows (delta=8).
+    // 2. Each 4-reg chunk stores upper-row pair + lower-row pair via aligned half2 writes.
+    // 3. Single round-to-nearest-even FP32->FP16 conversion after full K reduction.
     const auto coord = decode_wgmma_m64_acc_coord(threadIdx.x % kWarpgroupThreads);
     Half* base = d + (row + group * 64) * n + col + coord.col_pair;
     #pragma unroll

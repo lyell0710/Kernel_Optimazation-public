@@ -53,9 +53,9 @@ Idle CTA share = (U−Q)/U. Tail padding share = (64Q−R)/(64Q). Dense padded B
 |T4096_concentrated|456|0.9941|0.7824|0.7778|17.7778|1.1583|
 |T4096_concentrated|789|1.0111|0.7957|0.8045|17.7778|1.1583|
 
-### v1 → v2 演进阶梯 & 工业级 `torch._grouped_mm` / `triton_tuned` 同台对照表
+### v1 -> v2 Evolution Ladder & `torch._grouped_mm` / `triton_tuned` Comparison
 
-各列为延迟（ms），先取每个种子的五轮中位数，再取三个评测种子的中位数。
+Values are latency (ms): median across 5 rounds per seed, then median across 3 evaluation seeds.
 
 |Regime|Cell|v1 Static|cuda_v2_static|v1 Tight|cuda_v2_tight|v1 Persistent|cuda_v2_persistent|torch_grouped_mm|triton_tuned|
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|

@@ -180,8 +180,8 @@ def audit(paths, output, synthetic=False):
         lines.append('')
         available = {k[4] for k in groups if k[0] == arch and k[2] in SEEDS}
         if available.intersection((*CUDA_V2, 'torch_grouped_mm')):
-            lines.extend(['### v1 → v2 演进阶梯 & 工业级 `torch._grouped_mm` / `triton_tuned` 同台对照表', '',
-                          '各列为延迟（ms），先取每个种子的五轮中位数，再取三个评测种子的中位数。', '',
+            lines.extend(['### v1 -> v2 Evolution Ladder & `torch._grouped_mm` / `triton_tuned` Comparison', '',
+                          'Values are latency (ms): median across 5 rounds per seed, then median across 3 evaluation seeds.', '',
                           '|Regime|Cell|' + '|'.join('v1 ' + i if i in CUDA else i for i in COMPARISON) + '|',
                           '|---|---|' + '---:|' * len(COMPARISON)])
             for regime in 'BC':

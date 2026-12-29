@@ -234,10 +234,10 @@ def profile(target, fallback):
 def main():
     rc, raw = run('device', [sys.executable, '-c', device_query], True)
     if rc:
-        raise Stop(12, '无法访问 CUDA 设备 0，需要 H100 sm_90。详见 device.log')
+        raise Stop(12, 'Unable to access CUDA device 0; requires H100 sm_90. See device.log')
     gpu = manifest['gpu'] = json.loads(raw)
     if gpu['sm'] != 90 or not re.search(r'\bH100\b', gpu['name']):
-        raise Stop(12, f"需要 H100 sm_90，当前为 {gpu['name']} sm_{gpu['sm']}")
+        raise Stop(12, f"Requires H100 sm_90, got {gpu['name']} sm_{gpu['sm']}")
     git_rc, sha = run('git', ['git', 'rev-parse', 'HEAD'], True)
     manifest['git_sha'] = sha.strip() if not git_rc else 'unknown'
     _, version = run('nvcc', ['nvcc', '--version'])

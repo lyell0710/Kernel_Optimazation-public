@@ -1,15 +1,11 @@
-"""单 GPU MoE grouped GEMM 全量验错与 compute-sanitizer memcheck 入口。
+"""Full-element accuracy verifier & compute-sanitizer memcheck harness for MoE Grouped GEMM.
 
-sm_89 / sm_90。连续 FP16 X[R,2048]、W[60,1408,2048]、Y[R,1408]，
-首地址及行跨度均按 16 B 对齐。counts[60] 为 CUDA int32，R 为 counts 之和。
-FP32 参考禁用 TF32。验证成本主要来自参考 GEMM、全量读回归约与同步。
+Tests all 6 CUDA v1/v2 schedulers sharing the GPU task table on edge cases plus
+balanced/hotspot/concentrated routing (IEEE FP32 reference, TF32 disabled).
 
-默认导入 moe_grouped_cuda，可用 GROUPED_GEMM_CUDA_MODULE 指定适配模块。
-每个用例调用 build_task_table 建表，v1 和 v2 的三种调度共用该表，在当前流原地写出 Y_e = X_e @ W_e^T。
-
-python3 test_grouped_cuda.py --mode full --seed 123
-compute-sanitizer --tool memcheck --error-exitcode 21 python3 test_grouped_cuda.py --mode memcheck
-memcheck 与 full 使用相同用例，外层工具补查非法读写及未对齐访问。
+Usage:
+  python3 test_grouped_cuda.py --mode full --seed 123
+  compute-sanitizer --tool memcheck --error-exitcode 21 python3 test_grouped_cuda.py --mode memcheck
 """
 
 import argparse
@@ -35,15 +31,14 @@ class Parser(argparse.ArgumentParser):
 
 
 def cases(mode, seed):
-    # vs v6: 同一 CTA 的尾块可能紧邻下一专家，混排可暴露跨专家覆盖。
+    # Mix empty, boundary, and tail-row experts to catch cross-expert overwrites.
     yield 'tile_edges', [0, 1, BM - 1, BM, BM + 1] + [0] * (E - 5)
     yield 'single_last', [0] * (E - 1) + [2 * BM + 1]
     yield 'all_one', [1] * E
     if mode == 'smoke':
         return
 
-    # 契约仅固定分布名。balanced 轮转，hotspot 让首专家权重为其余的 20 倍，
-    # concentrated 只激活前四位。每个 token 无放回选择四个专家。
+    # Balanced round-robin, 20x hotspot on expert 0, and top-4 concentrated routing.
     for tokens in (32, 512, 4096):
         rows = tokens * TOP_K
         balanced = [rows // E + int(i < rows % E) for i in range(E)]
@@ -57,9 +52,7 @@ def cases(mode, seed):
 
 
 def reference(x, w, counts):
-    # vs moe_permute / gemm_pipelined: X 已按专家打包，独立用 CPU 前缀和定位行，
-    # 不复用被测任务表。每个描述符覆盖 [row_start, row_start + valid_rows)，
-    # N 方向 v1 为 22 个 64 列块，v2 为 11 个 128 列块，K 方向累加 64 个 32 元素块。空专家不产生任务。
+    # Independent CPU prefix-sum reference (does not reuse the GPU task table under test).
     ref = torch.empty((len(x), N), device=x.device, dtype=torch.float32)
     start = 0
     for expert, count in enumerate(counts):
@@ -71,14 +64,14 @@ def reference(x, w, counts):
 
 
 def relative_l2(error_sq, ref_sq):
-    # 零范数参考只接受精确零误差，避免 epsilon 掩盖小行的错误。
+    # Require exact zero error when reference norm is zero.
     if ref_sq == 0:
         return 0.0 if error_sq == 0 else float('inf')
     return (error_sq / ref_sq) ** 0.5
 
 
 def verify(out, ref, counts, label):
-    # 每行所有 N 列均参与归约，仅将逐行平方和及非有限值计数传回 CPU。
+    # Reduce all N columns per row in FP64; transfer only row sums and non-finite count.
     finite = torch.isfinite(out) & torch.isfinite(ref)
     bad = (~finite).sum().item()
     if bad:
@@ -105,8 +98,7 @@ def verify(out, ref, counts, label):
 
 
 def run_kernel(module, name, x, w, counts, tasks, num_tasks, ref, label):
-    # 4096 个 half 保持向量对齐。内部 NaN 捕获漏写，外部两种精确可表示的
-    # magic 值捕获分配内越界，这类写入可能仍落在 sanitizer 认可的地址范围。
+    # 4096-half aligned NaN fill + sentinel guard bands catch missed writes and OOB stores.
     storage = x.new_full((ref.numel() + 2 * GUARD,), float('nan'))
     front, back = storage[:GUARD], storage[-GUARD:]
     front.fill_(12344)
@@ -162,7 +154,7 @@ def main():
             for name in IMPLEMENTATIONS:
                 label = f'seed={args.seed} {case} {name}'
                 result = run_kernel(module, name, x, w, counts, tasks, num_tasks, ref, label)
-                # 数值失败后继续查其余入口，确保守卫错误优先报告。
+                # Continue checking remaining kernels so guard-band errors take priority.
                 status = max(status, result)
         except RuntimeError as exc:
             print(f'{label} {exc}', file=sys.stderr)
