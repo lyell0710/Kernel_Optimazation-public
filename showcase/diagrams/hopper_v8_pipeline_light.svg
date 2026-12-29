@@ -87,7 +87,7 @@
   <text x="626" y="164" class="mono">WG1: M[0..63]×N[256]</text>
   <text x="626" y="179" class="body">128 thr · FP32 accum</text>
   <rect x="618" y="195" width="160" height="40" rx="5" fill="#FFFFFF" stroke="#86EFAC"/>
-  <text x="626" y="211" class="mono">WG2: M[64..127]×N256</text>
+  <text x="626" y="211" class="mono">WG2: M[64..127]×N[256]</text>
   <text x="626" y="226" class="body">128 thr · FP32 accum</text>
   <rect x="618" y="242" width="160" height="50" rx="5" fill="#FFFFFF" stroke="#CBD5E1"/>
   <text x="626" y="259" class="tag" fill="#15803D">v8e · HW ZERO INIT</text>

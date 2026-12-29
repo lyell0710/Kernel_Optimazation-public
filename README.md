@@ -71,13 +71,21 @@ Single-variable evolution on **NVIDIA H100 NVL (CUDA 13.2, FP16 in / FP32 accum)
 
 ## Visual Showcase
 
-| Hopper `sm_90a` GEMM (`v8a → v8e` vs. live `cuBLAS`) | 3-Gen MoE Scheduling Reversal (A100 → 4090 → H100) |
-|---|---|
-| ![Hopper v8 Evolution Ladder](showcase/01_hopper_v8_evolution_ladder.png) | ![MoE 3-Gen Reversal](showcase/02_moe_3gen_crossgen_reversal.png) |
+| Hopper `sm_90a` GEMM (`v8a → v8e` vs. live `cuBLAS`, 400W Steady vs. Boost) |
+|---|
+| ![Hopper v8 Evolution Ladder](showcase/01_hopper_v8_evolution_ladder.png) |
 
-| 26-Layer `DeepSeek-V2-Lite` `CUDA Graph` (`44×` Launch Collapse) | `vLLM`-Aligned `fused_moe` Crossover (`T ≤ 512` vs. `T = 2048`) |
-|---|---|
-| ![DeepSeek-V2-Lite CUDA Graph](showcase/03_deepseek26_cudagraph_nsys.png) | ![vLLM Crossover](showcase/04_vllm_fused_moe_crossover.png) |
+| 3-Gen MoE Scheduling Reversal (Ampere A100 → Ada RTX 4090 → Hopper H100 NVL) |
+|---|
+| ![MoE 3-Gen Reversal](showcase/02_moe_3gen_crossgen_reversal.png) |
+
+| 26-Layer `DeepSeek-V2-Lite` Full-Model `CUDA Graph` (`diff = 0.0`, `44×` Host Launch Collapse) |
+|---|
+| ![DeepSeek-V2-Lite CUDA Graph](showcase/03_deepseek26_cudagraph_nsys.png) |
+
+| `vLLM`-Aligned `fused_moe` Crossover (`T ≤ 512` SwiGLU Fusion Win vs. `T = 2048` Packed `W13` Reversal) |
+|---|
+| ![vLLM Crossover](showcase/04_vllm_fused_moe_crossover.png) |
 
 ---
 
