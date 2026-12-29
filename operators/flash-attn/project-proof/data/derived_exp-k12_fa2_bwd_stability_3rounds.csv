@@ -1,5 +1,0 @@
-# provenance: env=4090-container date=2026-09-16T0xZ gpu=RTX4090 exp=EXP-K12 rounds=3 cmd="BENCH_ITERS=20 fa2_bwd_bench" flops=10*S^2*D (含重算)
-S,latency_ms_mean,latency_ms_std,tflops_mean
-512,2.73293,0.18265,1.96
-1024,8.58120,0.43503,2.50
-2048,30.68640,0.05771,2.80

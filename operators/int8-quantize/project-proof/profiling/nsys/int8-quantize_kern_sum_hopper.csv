@@ -1,8 +1,0 @@
-Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name
-100.0,3042727226,21,144891772.7,144749305.0,144749014,147688254,640792.5,"<unnamed>::quantize_baseline_kernel(const float *, const float *, signed char *, int, int)"
-0.0,112800,21,5371.4,5344.0,5312,5664,72.5,"<unnamed>::quantize_v0_kernel(const float *, const float *, signed char *, int, int)"
-0.0,91456,21,4355.0,4352.0,4320,4480,40.4,"<unnamed>::quantize_v1_kernel(const float *, const float *, signed char *, int, int)"
-0.0,80320,21,3824.8,3808.0,3776,3968,40.0,"<unnamed>::quantize_v2_kernel(const float *, const float *, signed char *, int, int)"
-0.0,60032,21,2858.7,2848.0,2816,3008,38.3,"<unnamed>::quantize_v3_kernel(const float *, const float *, signed char *, int, int)"
-0.0,57121,21,2720.0,2720.0,2688,3009,68.8,"<unnamed>::quantize_v4_kernel(const float *, const float *, signed char *, int, int)"
-
